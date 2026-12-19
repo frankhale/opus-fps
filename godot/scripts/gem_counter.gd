@@ -6,7 +6,7 @@ extends Control
 
 const GEM := preload("res://assets/pickups/pickup_gem.glb")
 ## Screen pixels per rendered pixel.
-const PIXEL_SIZE := 2
+const PIXEL_SIZE := 1
 const SPIN := 1.6
 ## The gem model spans 0.12-0.39 m up from its origin; frame it with a little margin.
 const GEM_CENTER := Vector3(0.0, 0.255, 0.0)
@@ -24,7 +24,7 @@ func _ready() -> void:
 	var container := SubViewportContainer.new()
 	container.stretch = true
 	container.stretch_shrink = PIXEL_SIZE
-	container.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	container.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	container.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	container.set_anchors_preset(Control.PRESET_LEFT_WIDE)
 	container.offset_right = icon
@@ -32,6 +32,7 @@ func _ready() -> void:
 
 	var viewport := SubViewport.new()
 	viewport.own_world_3d = true
+	viewport.msaa_3d = Viewport.MSAA_4X
 	viewport.transparent_bg = true
 	container.add_child(viewport)
 

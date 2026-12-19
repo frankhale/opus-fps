@@ -15,8 +15,8 @@
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_post"]
 shader = ExtResource("2_post")
-shader_parameter/color_levels = 32.0
-shader_parameter/dither_strength = 1.0
+shader_parameter/color_levels = 128.0
+shader_parameter/dither_strength = 0.6
 
 [sub_resource type="LabelSettings" id="LabelSettings_weapon"]
 font_size = 16
@@ -41,7 +41,7 @@ mouse_filter = 2
 script = ExtResource("1_main")
 
 [node name="SubViewportContainer" type="SubViewportContainer" parent="."]
-texture_filter = 1
+texture_filter = 2
 material = SubResource("ShaderMaterial_post")
 layout_mode = 1
 anchors_preset = 15
@@ -55,6 +55,7 @@ stretch_shrink = 3
 [node name="SubViewport" type="SubViewport" parent="SubViewportContainer"]
 handle_input_locally = false
 audio_listener_enable_3d = true
+msaa_3d = 2
 size = Vector2i(854, 480)
 render_target_update_mode = 4
 

@@ -14,9 +14,9 @@ extends Control
 ## starts loading a level in the background beforehand, so the change is quicker.
 
 ## Approximate vertical resolution to render at, in lines (each pixel a whole number of
-## screen pixels). The PS1 mostly ran at 240 lines; 480 (its high-res mode) keeps the
-## chunky look but with finer pixels.
-@export var target_lines := 480
+## screen pixels). The PS1 mostly ran at 240 lines; 1080 renders at about the screen's
+## own resolution, so the picture is smooth and only lightly stylised.
+@export var target_lines := 1080
 ## The levels, by the name the dev console's `scene` command takes. Each is a plain scene
 ## holding just that level, so opening it in the editor shows exactly what you play.
 const LEVELS := {

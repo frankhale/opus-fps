@@ -1,6 +1,6 @@
 // PS1-style surface shader for the palette-textured asset pack.
 //  * vertex snapping: clip-space positions snap to the render's pixel grid (the "wobble")
-//  * per-pixel depth from each face's true plane, so snapping can't make nearby
+//  * per-pixel depth from each face's true plane (from screen derivatives, so smooth normals are fine), so snapping can't make nearby
 //    surfaces (windows on walls, trim, decals) z-fight and flicker
 //  * affine texture mapping: UVs interpolate in screen space, like the PS1's GTE
 //  * nearest-neighbour palette sampling, Gouraud (per-vertex) lighting, no specular
@@ -13,6 +13,9 @@ uniform sampler2D palette : source_color, filter_nearest, repeat_disable;
 // Snapping grid relative to the render resolution: 1 = whole pixels (PS1-accurate),
 // below 1 = coarser grid and more wobble, 0 = snapping off.
 uniform float snap_scale : hint_range(0.0, 1.0) = 1.0;
+// How many snap steps fit in one render pixel: 1 = whole pixels (PS1-accurate wobble),
+// higher = finer steps and a steadier picture.
+uniform float snap_detail : hint_range(1.0, 16.0) = 4.0;
 uniform float affine_strength : hint_range(0.0, 1.0) = 1.0;
 // Furthest the affine warp may move a UV, in texels. Real affine error grows with a
 // face's size on screen; capping it keeps the PS1 texture swim without huge nearby
@@ -33,18 +36,18 @@ uniform float depth_fix_slack = 0.01;
 uniform vec2 swatch_grid = vec2(8.0, 4.0);
 
 varying vec3 affine_uv;
-// View-space plane of the face (normal, distance). Flat: identical for the whole triangle.
-varying flat vec4 face_plane;
+// Unsnapped view-space position; its screen derivatives give the face's true plane even
+// when the vertex normals are smoothed.
+varying vec3 view_position;
 
 void vertex() {
 	vec3 view_pos = (MODELVIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	vec3 view_n = normalize(mat3(VIEW_MATRIX) * (MODEL_NORMAL_MATRIX * NORMAL));
-	face_plane = vec4(view_n, dot(view_n, view_pos));
+	view_position = view_pos;
 	vec4 clip = PROJECTION_MATRIX * vec4(view_pos, 1.0);
 	// Orthographic cameras (e.g. the minimap) get no wobble.
 	bool ortho = PROJECTION_MATRIX[3][3] > 0.5;
 	if (snap_scale > 0.0 && !ortho) {
-		vec2 grid = VIEWPORT_SIZE * 0.5 * snap_scale;
+		vec2 grid = VIEWPORT_SIZE * 0.5 * snap_scale * snap_detail;
 		clip.xy = round(clip.xy / clip.w * grid) / grid * clip.w;
 	}
 	POSITION = clip;
@@ -83,8 +86,10 @@ void fragment() {
 		vec4 far_point = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, 0.5, 1.0);
 		vec3 ray = far_point.xyz / far_point.w;
 		ray /= -ray.z;  // unit view depth, so the plane hit's distance is the depth itself
-		float denom = dot(face_plane.xyz, ray);
-		float d = abs(denom) > 1e-5 ? face_plane.w / denom : raster;
+		vec3 plane_n = cross(dFdx(view_position), dFdy(view_position));
+		float plane_len = length(plane_n);
+		float denom = plane_len > 1e-12 ? dot(plane_n / plane_len, ray) : 0.0;
+		float d = abs(denom) > 1e-5 ? dot(plane_n / plane_len, view_position) / denom : raster;
 		float slack = raster * depth_fix_slack + 0.03;
 		DEPTH = B / clamp(d, raster - slack, raster + slack) - A;
 	} else {

@@ -192,6 +192,21 @@ BAKE = {
 SHADOW_TINT = (0.62, 0.68, 0.84)
 
 
+# Fidelity: curved primitives get finer rings, boxes get rounded edges, and faces
+# meeting at less than SMOOTH_ANGLE are shaded smoothly (sharper creases stay crisp).
+DETAIL = 2.0             # multiplier on segment counts of round primitives
+BEVEL_MAX = 0.035        # most a box edge is rounded by, in meters
+BEVEL_FRAC = 0.2         # ... or this fraction of the box's thinnest side
+SMOOTH_ANGLE = math.radians(42)
+
+
+def fine(seg, r=1.0, cap=32):
+    """Segment count after DETAIL; tiny parts (radius r in m) stay coarse, they can't show it."""
+    if r < 0.03:
+        return seg
+    return min(max(int(round(seg * DETAIL)), seg), max(cap, seg))
+
+
 # Material slot per `glow` value: plain palette, emissive palette, portal membrane,
 # flowing water, jellyfish bell, poured water.
 MAT_INDEX = {False: 0, True: 1, "portal": 2, "water": 3, "jelly": 4, "flow": 5}
@@ -249,6 +264,16 @@ class Builder:
     # -- primitives ---------------------------------------------------------
     def _cube(self, m, color, glow, jit, cuts):
         verts = bmesh.ops.create_cube(self.bm, size=1.0, matrix=m)["verts"]
+        sc = m.to_scale()
+        off = min(BEVEL_MAX, BEVEL_FRAC * min(sc))
+        if not cuts and not jit and min(sc) >= 0.07 and self.category not in ("terrain",):
+            edges = list({e for v in verts for e in v.link_edges})
+            res = bmesh.ops.bevel(self.bm, geom=edges, offset=off, offset_type="OFFSET",
+                                  segments=2 if min(sc) >= 0.2 else 1, profile=0.5, affect="EDGES")
+            verts = [g for g in res["verts"] if isinstance(g, bmesh.types.BMVert)] or verts
+            faces = {f for v in verts for f in v.link_faces}
+            verts = list({v for f in faces for v in f.verts})
+            return self.paint(verts, color, glow)
         if cuts:
             edges = list({e for v in verts for e in v.link_edges})
             res = bmesh.ops.subdivide_edges(self.bm, edges=edges, cuts=cuts, use_grid_fill=True)
@@ -272,6 +297,7 @@ class Builder:
     def cyl(self, r1, r2, depth, seg=8, loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 1, 1),
             color="stone", glow=False, jit=0, m=None):
         mat = self.P @ (m if m is not None else M(loc, rot, scale))
+        seg = fine(seg, max(r1, r2) * max(mat.to_scale()[0], mat.to_scale()[1]))
         verts = bmesh.ops.create_cone(self.bm, cap_ends=True, cap_tris=False, segments=seg,
                                       radius1=r1, radius2=r2, depth=depth, matrix=mat)["verts"]
         if r1 < 1e-6 or r2 < 1e-6:
@@ -290,6 +316,8 @@ class Builder:
 
     def ico(self, radius, subdiv=1, loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 1, 1),
             color="stone", glow=False, jit=0, floor=None):
+        if radius * max(scale if isinstance(scale, (tuple, list)) else (scale,)) >= 0.05 and subdiv < 3:
+            subdiv += 1
         verts = bmesh.ops.create_icosphere(self.bm, subdivisions=subdiv, radius=radius,
                                            matrix=self.P @ M(loc, rot, scale))["verts"]
         if jit:
@@ -301,6 +329,7 @@ class Builder:
 
     def sphere(self, radius, useg=8, vseg=6, loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 1, 1),
                color="stone", glow=False, jit=0):
+        useg, vseg = fine(useg, radius, 40), fine(vseg, radius, 28)
         verts = bmesh.ops.create_uvsphere(self.bm, u_segments=useg, v_segments=vseg, radius=radius,
                                           matrix=self.P @ M(loc, rot, scale))["verts"]
         if jit:
@@ -311,6 +340,7 @@ class Builder:
               color="stone", glow=False, jit=0, keep=None, phase=0.0):
         """Surface of revolution around local Z from a list of (radius, z) pairs."""
         m, bm = self.P @ M(loc, rot, scale), self.bm
+        seg = fine(seg, max(r for r, _ in prof))
         rings = []
         for r, z in prof:
             if r <= 1e-9:
@@ -365,6 +395,7 @@ class Builder:
 
     def ring(self, radius, thick, seg=8, width=None, loc=(0, 0, 0), rot=(0, 0, 0), color="steel", glow=False):
         """Torus-like ring in local XY made of box segments."""
+        seg = fine(seg, radius)
         seg_len = 2 * radius * math.tan(math.pi / seg) * 1.04
         with self.at(loc, rot):
             for k in range(seg):
@@ -376,6 +407,7 @@ class Builder:
         """Smooth tube through `pts` (one ring per point, radius 0 closes it to a tip).
         Returns the rings (lists of verts) so they can be skinned."""
         bm, m = self.bm, self.P
+        seg = min(int(round(seg * 1.6)), 10) if max(radii) >= 0.03 else seg
         pts = [Vector(p) for p in pts]
         rings, ref = [], None
         for i, (p, r) in enumerate(zip(pts, radii)):
@@ -527,9 +559,13 @@ class Builder:
                     vals.extend((*c, 1.0))
             attr.data.foreach_set("color", vals)
             mesh.color_attributes.active_color = attr
+        # Smooth-shaded, with creases sharper than SMOOTH_ANGLE kept crisp (the exporter
+        # splits normals along edges marked sharp), so curved parts read round and boxes
+        # keep their corners.
         for p in mesh.polygons:
-            # Flat-shaded, except the jelly, which is shaded smoothly across its faces.
-            p.use_smooth = p.material_index == MAT_INDEX["jelly"]
+            p.use_smooth = True
+        sharp = mesh.attributes.new("sharp_edge", "BOOLEAN", "EDGE")
+        sharp.data.foreach_set("value", self._sharp_edges(mesh))
         for m in mats[:used + 1]:
             mesh.materials.append(m)
         obj = bpy.data.objects.new(name, mesh)
@@ -537,6 +573,23 @@ class Builder:
         if self.bones:
             self._rig(obj)
         return obj
+
+    @staticmethod
+    def _sharp_edges(mesh):
+        """Per edge: True where its faces meet at more than SMOOTH_ANGLE (or are one-sided)."""
+        faces_of = [[] for _ in mesh.edges]
+        by_key = {tuple(sorted(e.vertices)): e.index for e in mesh.edges}
+        for p in mesh.polygons:
+            for ek in p.edge_keys:
+                faces_of[by_key[tuple(sorted(ek))]].append(p)
+        out = []
+        for fs in faces_of:
+            if len(fs) != 2:
+                out.append(len(fs) > 2)
+            else:
+                a, b = fs
+                out.append(a.normal.angle(b.normal, 0.0) > SMOOTH_ANGLE)
+        return out
 
     def _rig(self, obj):
         for b in self.bones:

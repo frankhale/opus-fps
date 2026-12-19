@@ -147,6 +147,7 @@ func _build_viewmodel() -> void:
 	game_viewport.add_child(layer)
 	_vm_viewport = SubViewport.new()
 	_vm_viewport.transparent_bg = true
+	_vm_viewport.msaa_3d = Viewport.MSAA_4X
 	_vm_viewport.size = Vector2i(game_viewport.get_visible_rect().size)
 	_vm_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	layer.add_child(_vm_viewport)
@@ -154,7 +155,7 @@ func _build_viewmodel() -> void:
 	rect.texture = _vm_viewport.get_texture()
 	rect.set_anchors_preset(Control.PRESET_FULL_RECT)
 	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	rect.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	layer.add_child(rect)
 	_vm_camera = Camera3D.new()
 	_vm_camera.cull_mask = VIEW_LAYER

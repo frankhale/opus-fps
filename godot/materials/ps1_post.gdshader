@@ -1,10 +1,10 @@
-// Full-screen PS1 post-process, applied to the low-res SubViewport as it's upscaled.
-// Reduces color depth to 15-bit (5 bits per channel) with 4x4 ordered dithering,
-// computed per low-res pixel so the dither pattern is chunky like the real thing.
+// Full-screen PS1 post-process, applied to the game SubViewport as it is upscaled.
+// Reduces color depth (7 bits per channel by default) with 4x4 ordered dithering,
+// computed per render pixel.
 shader_type canvas_item;
 
-uniform float color_levels = 32.0;
-uniform float dither_strength : hint_range(0.0, 2.0) = 1.0;
+uniform float color_levels = 128.0;
+uniform float dither_strength : hint_range(0.0, 2.0) = 0.6;
 
 const float BAYER[16] = float[16](
 	0.0, 8.0, 2.0, 10.0,

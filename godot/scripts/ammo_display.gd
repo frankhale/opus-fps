@@ -21,7 +21,7 @@ const TYPES := {
 const VIEW_HEIGHT := 2.6
 const ROW_GAP := 0.25
 ## Screen pixels per rendered pixel.
-const PIXEL_SIZE := 2
+const PIXEL_SIZE := 1
 const LOW_TINT := Color(1.0, 0.4, 0.35)
 
 var _viewport: SubViewport
@@ -38,13 +38,14 @@ func _ready() -> void:
 	var container := SubViewportContainer.new()
 	container.stretch = true
 	container.stretch_shrink = PIXEL_SIZE
-	container.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	container.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	container.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	container.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(container)
 
 	_viewport = SubViewport.new()
 	_viewport.own_world_3d = true
+	_viewport.msaa_3d = Viewport.MSAA_4X
 	_viewport.transparent_bg = true
 	container.add_child(_viewport)
 

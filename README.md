@@ -44,6 +44,8 @@ The palette is deliberately somber: cold deep greens, muddy earth, heavy stone a
 
 Models also carry baked vertex lighting (`COLOR_0`), the way PS1 games baked their light: ambient occlusion that darkens creases and joins with a cool tint, a soft contact shadow that roots props and creatures to the ground, and a faint brightness variation per face. `Builder.bake_light` computes it in `tools/generate_assets.py` (strengths per category in `BAKE`), and `godot/materials/ps1.gdshader` multiplies it into the palette color (`baked_shading` turns it down). The color is only a multiplier, so the flat-color palette look stays.
 
+Round parts are built from fine rings and box edges are rounded off a little (`DETAIL`, `BEVEL_MAX` and `SMOOTH_ANGLE` in `tools/generate_assets.py`). Faces meeting at less than 42° are shaded smoothly, and sharper creases stay crisp, so the models read as rounded rather than blocky.
+
 The texture sampler is set to nearest filtering. For the full PS1 look, also turn off mipmaps in your engine (e.g. three.js `texture.generateMipmaps = false; texture.minFilter = NearestFilter`). Vertex snapping and affine texture warping are shader effects and belong in the engine, not in these files.
 
 ### Conventions (glTF, Y-up, meters)
