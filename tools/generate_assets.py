@@ -25,6 +25,7 @@ import random
 import sys
 from contextlib import contextmanager
 from mathutils import Euler, Matrix, Vector
+from mathutils.bvhtree import BVHTree
 
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 OUT = os.path.abspath(argv[0] if argv else "assets")
@@ -176,6 +177,21 @@ def M(loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 1, 1)):
     return Matrix.LocRotScale(Vector(loc), Euler([math.radians(a) for a in rot]), Vector(scale))
 
 
+# Baked vertex lighting per category: (ambient occlusion strength, ground contact
+# darkening, per-face brightness variation). Terrain tiles only get a light touch.
+BAKE = {
+    "terrain": (0.25, 0.0, 0.07),
+    "scenery": (0.5, 0.32, 0.035),
+    "enemies": (0.42, 0.18, 0.03),
+    "weapons": (0.3, 0.0, 0.02),
+    "viewmodel": (0.35, 0.0, 0.02),
+    "pickups": (0.35, 0.0, 0.02),
+    "ammo": (0.35, 0.0, 0.02),
+}
+# What fully occluded corners are multiplied by: a cool, slightly blue shade.
+SHADOW_TINT = (0.62, 0.68, 0.84)
+
+
 # Material slot per `glow` value: plain palette, emissive palette, portal membrane,
 # flowing water, jellyfish bell, poured water.
 MAT_INDEX = {False: 0, True: 1, "portal": 2, "water": 3, "jelly": 4, "flow": 5}
@@ -191,6 +207,7 @@ class Builder:
         # weights through weigh(); any left unweighted are bound to the first bone.
         self.bones = []
         self.deform = None
+        self.category = None
         # Flow coordinates of poured water's vertices (glow="flow"): meters, u along the
         # flow and v across it, which the engine's shader scrolls ripples along.
         self.flow = {}
@@ -401,10 +418,77 @@ class Builder:
             for bone, w in weights.items():
                 v[self.deform][names.index(bone)] = w
 
+    # -- baked lighting -----------------------------------------------------
+    def bake_light(self, category):
+        """Bakes ambient occlusion into per-corner vertex colors, like a PS1 game's baked
+        vertex lighting: creases, undersides and spots where two parts meet go darker and a
+        little cooler, props are rooted to the ground by a soft contact shadow, and each face
+        gets a faint random brightness of its own so big flat surfaces stop looking printed.
+        The engine multiplies the palette color by it (COLOR in ps1.gdshader). Glowing
+        and see-through materials stay white. Returns {face index: [(r, g, b) per corner]}."""
+        bm = self.bm
+        bm.faces.ensure_lookup_table()
+        bm.normal_update()
+        cfg = BAKE.get(category)
+        if cfg is None or not bm.faces:
+            return None
+        strength, ground, var = cfg
+        lo = Vector((min(v.co.x for v in bm.verts), min(v.co.y for v in bm.verts), min(v.co.z for v in bm.verts)))
+        hi = Vector((max(v.co.x for v in bm.verts), max(v.co.y for v in bm.verts), max(v.co.z for v in bm.verts)))
+        diag = (hi - lo).length
+        reach = min(max(0.2 * diag, 0.06), 1.6)
+        grounded = ground > 0 and abs(lo.z) < 0.05
+        tree = BVHTree.FromBMesh(bm, epsilon=1e-5)
+        rng = random.Random(4242)
+        # A fixed spread of cosine-weighted directions over the hemisphere around +Z.
+        dirs = []
+        n_rays = 14
+        for k in range(n_rays):
+            u = (k + 0.5) / n_rays
+            r = math.sqrt(u)
+            a = k * 2.399963
+            dirs.append(Vector((r * math.cos(a), r * math.sin(a), math.sqrt(1 - u))))
+        shade = Vector(SHADOW_TINT)
+        out = {}
+        for f in bm.faces:
+            if f.material_index not in (0,):
+                out[f.index] = [(1.0, 1.0, 1.0)] * len(f.loops)
+                continue
+            n = f.normal
+            t = n.orthogonal().normalized()
+            bt = n.cross(t)
+            spin = rng.uniform(0, 6.283)
+            cs, sn = math.cos(spin), math.sin(spin)
+            face_var = 1.0 + rng.uniform(-var, var)
+            cols = []
+            for l in f.loops:
+                o = l.vert.co + n * 0.004
+                occ = 0.0
+                for d in dirs:
+                    x, y = d.x * cs - d.y * sn, d.x * sn + d.y * cs
+                    w = t * x + bt * y + n * d.z
+                    hit = tree.ray_cast(o, w, reach)
+                    if hit[0] is not None:
+                        occ += 1.0 - hit[3] / reach
+                ao = 1.0 - strength * occ / n_rays * 2.2
+                ao = min(max(ao, 1.0 - strength), 1.0)
+                if grounded:
+                    h = (l.vert.co.z - lo.z) / 0.7
+                    ao *= 1.0 - ground * (1.0 - smoothstep(0.0, 1.0, h))
+                # AO fades from white to the cool shadow tint.
+                m = min(max((1.0 - ao) / max(strength + ground, 1e-3), 0.0), 1.0)
+                base = Vector((1, 1, 1)) * ao
+                tint = Vector((1, 1, 1)) * (1 - m) + shade * m
+                c = Vector((base.x * tint.x, base.y * tint.y, base.z * tint.z)) * face_var
+                cols.append((min(c.x, 1.0), min(c.y, 1.0), min(c.z, 1.0)))
+            out[f.index] = cols
+        return out
+
     # -- output -------------------------------------------------------------
     def to_object(self, name, mats):
         bm = self.bm
         bm.normal_update()
+        baked = self.bake_light(self.category)
         if self.bones:
             for v in bm.verts:
                 if not v[self.deform]:
@@ -435,6 +519,14 @@ class Builder:
         mesh = bpy.data.meshes.new(name)
         bm.to_mesh(mesh)
         bm.free()
+        if baked is not None:
+            attr = mesh.color_attributes.new("Col", "FLOAT_COLOR", "CORNER")
+            vals = []
+            for p in mesh.polygons:
+                for c in baked[p.index]:
+                    vals.extend((*c, 1.0))
+            attr.data.foreach_set("color", vals)
+            mesh.color_attributes.active_color = attr
         for p in mesh.polygons:
             # Flat-shaded, except the jelly, which is shaded smoothly across its faces.
             p.use_smooth = p.material_index == MAT_INDEX["jelly"]
@@ -635,148 +727,305 @@ def terrain_mountain(b):
     b.paint(v, color)
 
 
+def conifer(b, r, z0, h, n=9, droop=0.15, tilt=0.0):
+    """One tier of a conifer: a spiky skirt of boughs that droops at its tips, a sloping
+    shoulder and a tip, with a shallow underside."""
+    rot = b.rng.uniform(0, 360)
+    pts, faces = [], []
+    for k in range(n):
+        a = 2 * math.pi * k / n + b.rng.uniform(-0.08, 0.08)
+        long = k % 2 == 0
+        rr = r * (1.0 if long else 0.66) * b.rng.uniform(0.9, 1.06)
+        pts.append((rr * math.cos(a), rr * math.sin(a), z0 - (droop if long else droop * 0.2)))
+    for k in range(n):
+        a = 2 * math.pi * (k + 0.5) / n
+        rr = r * 0.52 * b.rng.uniform(0.9, 1.1)
+        pts.append((rr * math.cos(a), rr * math.sin(a), z0 + h * 0.42 + b.rng.uniform(-0.04, 0.04)))
+    pts.append((0, 0, z0 + h))          # tip, index 2n
+    pts.append((0, 0, z0 + h * 0.12))   # underside centre, index 2n+1
+    for k in range(n):
+        k1 = (k + 1) % n
+        faces += [(k, k1, n + k), (k1, n + k1, n + k), (n + k, n + k1, 2 * n),
+                  (k1, k, 2 * n + 1)]
+        # a second shoulder triangle so each bough has its own ridge
+    b.poly(pts, faces, rot=(0, 0, rot),
+           color=lambda f: ({"dgrass": 1, "dbark": 1} if f.normal.z < 0.0 else
+                            {"dgrass": 4, "grass": 3, "lgrass": 1} if f.normal.z > 0.45 else
+                            {"dgrass": 5, "grass": 2}))
+
+
+def branch(b, p0, d, length, r, depth, color="dbark"):
+    p0 = Vector(p0)
+    d = Vector(d).normalized()
+    p1 = p0 + d * length
+    b.limb(p0, p1, r, r * 0.55, 4, color)
+    if depth > 0:
+        for s in (-1, 1):
+            side = Vector((-d.y, d.x, 0.0))
+            if side.length < 1e-3:
+                side = Vector((1.0, 0.0, 0.0))
+            nd = (d + side.normalized() * s * b.rng.uniform(0.5, 0.9) + Vector((0, 0, 0.25))).normalized()
+            branch(b, p0 + (p1 - p0) * b.rng.uniform(0.5, 0.85), nd, length * 0.62, r * 0.55, depth - 1, color)
+        branch(b, p1, (d + Vector((b.rng.uniform(-0.2, 0.2), b.rng.uniform(-0.2, 0.2), 0.2))), length * 0.6,
+               r * 0.5, depth - 1, color)
+
+
+def stone_color(f):
+    n = f.normal
+    if n.z > 0.5:
+        return {"stone": 3, "lstone": 3, "olive": 1}
+    if n.z < -0.3:
+        return {"dstone": 3, "stone": 1}
+    return {"stone": 4, "dstone": 2, "lstone": 2}
+
+
+def pebbles(b, n, spread, cx=0.0, cy=0.0):
+    for _ in range(n):
+        a, r = b.rng.uniform(0, 6.28), b.rng.uniform(0.3, 1.0) * spread
+        s = b.rng.uniform(0.04, 0.09)
+        b.ico(s, 1, loc=(cx + r * math.cos(a), cy + r * math.sin(a), s * 0.4), scale=(1.2, 1, 0.6), color=STONE,
+              jit=s * 0.1, floor=0)
+
+
 # ============================== SCENERY ====================================
 @asset("scenery")
 def tree_pine(b):
-    # Bare lower trunk, like a real pine, so you can walk under the branches.
-    b.lathe([(0.2, 0), (0.13, 2.1)], seg=6, color="dbark")
-    for r, z0, h in ((1.5, 1.6, 1.9), (1.15, 2.7, 1.7), (0.8, 3.8, 1.5)):
-        b.cyl(r, 0, h, seg=7, loc=(0, 0, z0 + h / 2), rot=(0, 0, b.rng.uniform(0, 60)),
-              color={"dgrass": 3, "grass": 1}, jit=0.08)
+    # Flared roots and a bare lower trunk, like a real pine, so you can walk under the boughs.
+    b.lathe([(0.36, 0), (0.24, 0.22), (0.17, 0.9), (0.13, 2.0), (0.1, 3.4)], seg=7,
+            color={"dbark": 3, "wood": 1}, jit=0.015)
+    for a in (20, 140, 250):
+        r = math.radians(a)
+        b.limb((0.15 * math.cos(r), 0.15 * math.sin(r), 0.35), (0.5 * math.cos(r), 0.5 * math.sin(r), 0.0),
+               0.09, 0.04, 4, "dbark")
+    for r, z0, h in ((1.65, 1.35, 1.3), (1.4, 2.0, 1.25), (1.15, 2.65, 1.2), (0.92, 3.3, 1.15),
+                     (0.7, 3.95, 1.05), (0.46, 4.5, 0.8)):
+        conifer(b, r, z0, h, n=9, droop=0.2)
+    b.cyl(0.03, 0, 0.35, seg=4, loc=(0, 0, 5.15), color="dbark")
 
 
 @asset("scenery")
 def tree_pine_tall(b):
-    b.lathe([(0.26, 0), (0.15, 3.0)], seg=6, color="dbark")
-    for i in range(5):
-        r, h = 1.8 - i * 0.32, 1.9
-        b.cyl(r, 0, h, seg=7, loc=(0, 0, 2.3 + i * 1.15 + h / 2), rot=(0, 0, i * 25),
-              color={"dgrass": 3, "grass": 1}, jit=0.1)
+    b.lathe([(0.42, 0), (0.28, 0.25), (0.2, 1.0), (0.15, 2.6), (0.1, 5.0)], seg=7,
+            color={"dbark": 3, "wood": 1}, jit=0.015)
+    for a in (30, 150, 270):
+        r = math.radians(a)
+        b.limb((0.18 * math.cos(r), 0.18 * math.sin(r), 0.4), (0.62 * math.cos(r), 0.62 * math.sin(r), 0.0),
+               0.1, 0.04, 4, "dbark")
+    for i in range(8):
+        r = 1.9 - i * 0.2
+        conifer(b, r, 2.15 + i * 0.78, 1.35 - i * 0.07, n=10, droop=0.22 - i * 0.012)
+    b.cyl(0.035, 0, 0.55, seg=4, loc=(0, 0, 8.6), color="dbark")
 
 
 @asset("scenery")
 def tree_oak(b):
-    b.lathe([(0.32, 0), (0.24, 1.0), (0.2, 2.4)], seg=6, color="dbark", jit=0.03)
-    b.limb((0, 0, 1.9), (0.9, 0.3, 2.7), 0.1, 0.06, 5, "dbark")
-    b.limb((0, 0, 2.0), (-0.8, -0.4, 2.8), 0.1, 0.06, 5, "dbark")
+    b.lathe([(0.55, 0), (0.36, 0.3), (0.28, 1.1), (0.23, 2.2), (0.2, 2.7)], seg=8,
+            color={"dbark": 3, "wood": 1}, jit=0.03)
+    for a in (10, 100, 190, 280):  # buttress roots
+        r = math.radians(a + b.rng.uniform(-15, 15))
+        b.limb((0.22 * math.cos(r), 0.22 * math.sin(r), 0.55), (0.75 * math.cos(r), 0.75 * math.sin(r), 0.0),
+               0.12, 0.05, 4, "dbark")
+    for p1, p2 in (((0.9, 0.3, 2.9), (1.5, 0.5, 3.4)), ((-0.85, -0.4, 3.0), (-1.4, -0.5, 3.5)),
+                   ((0.1, 0.8, 3.0), (0.2, 1.3, 3.6)), ((0.1, -0.2, 3.2), (0.0, 0.0, 4.0))):
+        b.limb((0, 0, 1.9), p1, 0.14, 0.09, 5, "dbark")
+        b.limb(p1, p2, 0.09, 0.05, 5, "dbark")
 
     def leaf(f):
-        return {"dgrass": 1} if f.normal.z < -0.3 else {"grass": 3, "lgrass": 1, "dgrass": 1}
-    for loc, r in (((0, 0, 3.4), 1.4), ((1.0, 0.3, 2.9), 1.0), ((-0.9, -0.3, 3.0), 1.0),
-                   ((0.1, -0.7, 3.9), 0.85), ((-0.2, 0.8, 3.6), 0.9)):
-        b.ico(r, 1, loc=loc, rot=(b.rng.uniform(0, 90), 0, b.rng.uniform(0, 90)), color=leaf, jit=0.15)
+        if f.normal.z < -0.3:
+            return {"dgrass": 3, "dbark": 1}
+        return {"grass": 3, "lgrass": 2, "dgrass": 1} if f.normal.z > 0.35 else {"grass": 3, "dgrass": 2}
+    lumps = [((0, 0, 3.6), 1.45), ((1.15, 0.3, 3.0), 1.0), ((-1.1, -0.3, 3.1), 1.0), ((0.2, -1.0, 3.2), 0.9),
+             ((-0.3, 1.0, 3.3), 0.95), ((0.6, 0.6, 4.2), 0.85), ((-0.7, -0.3, 4.3), 0.85),
+             ((0.1, -0.5, 4.7), 0.7), ((1.6, -0.2, 3.5), 0.55), ((-1.55, 0.3, 3.6), 0.55)]
+    for loc, r in lumps:
+        b.ico(r, 1, loc=loc, rot=(b.rng.uniform(0, 90), 0, b.rng.uniform(0, 90)), color=leaf, jit=r * 0.12)
 
 
 @asset("scenery")
 def tree_dead(b):
-    b.lathe([(0.24, 0), (0.17, 1.5), (0.09, 3.0)], seg=5, color={"dbark": 3, "dstone": 1}, jit=0.03)
-    for p0, p1 in (((0, 0, 1.4), (0.9, 0.2, 2.3)), ((0, 0, 2.0), (-0.8, 0.4, 2.8)),
-                   ((0, 0, 2.5), (0.3, -0.7, 3.3)), ((0.6, 0.13, 2.0), (1.1, -0.3, 2.4))):
-        b.limb(p0, p1, 0.07, 0.025, 4, "dbark")
+    b.lathe([(0.4, 0), (0.28, 0.25), (0.22, 1.0), (0.15, 2.0), (0.08, 3.0), (0.0, 3.35)], seg=6,
+            color={"dbark": 3, "dstone": 1, "wood": 1}, jit=0.035)
+    for a in (30, 160, 290):
+        r = math.radians(a)
+        b.limb((0.2 * math.cos(r), 0.2 * math.sin(r), 0.5), (0.65 * math.cos(r), 0.65 * math.sin(r), 0.0),
+               0.1, 0.03, 4, "dbark")
+    branch(b, (0, 0, 1.5), (0.9, 0.2, 0.9), 0.95, 0.075, 2)
+    branch(b, (0, 0, 2.0), (-0.9, 0.35, 0.8), 0.9, 0.07, 2)
+    branch(b, (0, 0, 2.5), (0.3, -0.9, 0.9), 0.8, 0.06, 2)
+    branch(b, (0, 0, 2.8), (-0.2, 0.6, 1.0), 0.55, 0.045, 1)
 
 
 @asset("scenery")
 def bush(b):
-    for loc, r in (((0, 0, 0.4), 0.55), ((0.45, 0.15, 0.32), 0.42), ((-0.4, -0.1, 0.3), 0.4),
-                   ((0.05, 0.35, 0.3), 0.38)):
-        b.ico(r, 1, loc=loc, scale=(1, 1, 0.8), rot=(0, 0, b.rng.uniform(0, 90)),
-              color={"dgrass": 2, "grass": 2, "olive": 1}, jit=0.06, floor=0)
+    def leaf(f):
+        if f.normal.z < -0.2:
+            return {"dgrass": 3, "dbark": 1}
+        return {"grass": 3, "lgrass": 2, "dgrass": 1, "olive": 1} if f.normal.z > 0.3 else {"grass": 2, "dgrass": 2}
+    for loc, r in (((0, 0, 0.38), 0.52), ((0.5, 0.15, 0.3), 0.4), ((-0.45, -0.1, 0.28), 0.4), ((0.05, 0.4, 0.28), 0.36),
+                   ((0.25, -0.35, 0.25), 0.33), ((-0.3, 0.35, 0.22), 0.3), ((0.05, 0.0, 0.62), 0.32),
+                   ((0.62, -0.2, 0.18), 0.22), ((-0.65, 0.2, 0.17), 0.22)):
+        b.ico(r, 1, loc=loc, scale=(1, 1, 0.8), rot=(0, 0, b.rng.uniform(0, 90)), color=leaf, jit=r * 0.14, floor=0)
+    for _ in range(5):  # a few bare twigs poking out
+        a = b.rng.uniform(0, 6.28)
+        b.limb((0.3 * math.cos(a), 0.3 * math.sin(a), 0.35), (0.62 * math.cos(a), 0.62 * math.sin(a), 0.7),
+               0.02, 0.0, 3, "dbark")
 
 
 @asset("scenery")
 def grass_tuft(b):
-    for _ in range(9):
+    for _ in range(16):
         a = b.rng.uniform(0, 2 * math.pi)
-        r = b.rng.uniform(0, 0.12)
-        h = b.rng.uniform(0.25, 0.5)
-        b.limb((r * math.cos(a), r * math.sin(a), 0),
-               (r * math.cos(a) * 3 + b.rng.uniform(-0.08, 0.08), r * math.sin(a) * 3 + b.rng.uniform(-0.08, 0.08), h),
-               0.035, 0.0, 3, {"lgrass": 2, "grass": 2, "olive": 1})
+        r = b.rng.uniform(0, 0.1)
+        h = b.rng.uniform(0.25, 0.55)
+        lean = b.rng.uniform(0.05, 0.22)
+        x0, y0 = r * math.cos(a), r * math.sin(a)
+        dx, dy = math.cos(a) * lean, math.sin(a) * lean
+        b.tube([(x0, y0, 0), (x0 + dx * 0.4, y0 + dy * 0.4, h * 0.55), (x0 + dx, y0 + dy, h)],
+               [0.03, 0.022, 0.0], seg=3, color={"lgrass": 3, "grass": 3, "olive": 1, "sand": 0.5})
 
 
 @asset("scenery")
 def flowers(b):
-    for _ in range(7):
-        x, y = b.rng.uniform(-0.35, 0.35), b.rng.uniform(-0.35, 0.35)
-        h = b.rng.uniform(0.2, 0.4)
-        b.limb((x, y, 0), (x, y, h), 0.012, 0.01, 3, "grass")
-        b.box((0.035, 0.12, 0.01), (x + 0.04, y, h * 0.4), rot=(0, 0, b.rng.uniform(0, 180)), color="lgrass")
+    for _ in range(9):
+        x, y = b.rng.uniform(-0.38, 0.38), b.rng.uniform(-0.38, 0.38)
+        h = b.rng.uniform(0.22, 0.42)
+        b.tube([(x, y, 0), (x + 0.015, y, h * 0.5), (x, y + 0.01, h)], [0.014, 0.012, 0.01], seg=3, color="grass")
+        for s in (-1, 1):
+            a = b.rng.uniform(0, 180)
+            b.slab([(0, 0), (0.07, 0.025), (0.13, 0), (0.07, -0.025)], 0.008, plane="XY",
+                   loc=(x, y, h * 0.3), rot=(s * 25, 0, a), color={"lgrass": 2, "grass": 1})
         petal = b.rng.choice(("yellow", "red", "purple", "white"))
-        b.ico(0.05, 1, loc=(x, y, h), scale=(1, 1, 0.6), color=petal)
-        b.box((0.03, 0.03, 0.03), (x, y, h + 0.025), color="yellow" if petal != "yellow" else "orange")
+        for k in range(5):
+            a = 72 * k + b.rng.uniform(-8, 8)
+            with b.at(loc=(x, y, h), rot=(0, 0, a)):
+                b.box((0.05, 0.028, 0.012), (0.04, 0, 0), rot=(0, -12, 0), color=petal)
+        b.ico(0.02, 1, loc=(x, y, h + 0.01), color="yellow" if petal != "yellow" else "orange")
 
 
 @asset("scenery")
 def rock_small(b):
-    b.ico(0.45, 1, loc=(0, 0, 0.18), scale=(1.2, 1, 0.65), color=STONE, jit=0.07, floor=0)
+    b.ico(0.45, 2, loc=(0, 0, 0.18), scale=(1.2, 1, 0.65), rot=(0, 0, b.rng.uniform(0, 90)), color=stone_color,
+          jit=0.06, floor=0)
+    b.ico(0.2, 1, loc=(0.45, 0.2, 0.08), scale=(1.1, 1, 0.65), color=stone_color, jit=0.03, floor=0)
+    pebbles(b, 4, 0.7)
 
 
 @asset("scenery")
 def rock_large(b):
-    v = b.ico(1.4, 2, loc=(0, 0, 0.75), scale=(1.3, 1, 0.8), rot=(0, 0, 20), color="stone", jit=0.22, floor=0)
-    b.paint(v, mossy)
+    v = b.ico(1.4, 2, loc=(0, 0, 0.75), scale=(1.3, 1, 0.8), rot=(0, 0, 20), color=stone_color, jit=0.22, floor=0)
+    b.paint(v, lambda f: {"olive": 2, "grass": 2, "lgrass": 1} if f.normal.z > 0.62 else stone_color(f))
+    b.ico(0.6, 2, loc=(1.35, 0.7, 0.2), scale=(1.1, 1, 0.7), color=stone_color, jit=0.09, floor=0)
+    b.ico(0.4, 1, loc=(-1.3, 0.9, 0.12), scale=(1.2, 1, 0.6), color=stone_color, jit=0.05, floor=0)
+    for _ in range(3):  # tufts of grass in the crevices
+        a = b.rng.uniform(0, 6.28)
+        for k in range(4):
+            b.limb((1.5 * math.cos(a), 1.2 * math.sin(a), 0.1), (1.6 * math.cos(a) + k * 0.03 - 0.05, 1.3 * math.sin(a), 0.45),
+                   0.03, 0.0, 3, "lgrass")
+    pebbles(b, 8, 2.0)
 
 
 @asset("scenery")
 def rock_cluster(b):
     for loc, r, s in (((0, 0, 0.5), 0.9, (1.1, 1, 0.9)), ((1.0, 0.4, 0.3), 0.6, (1, 1.2, 0.8)),
-                      ((-0.8, 0.6, 0.25), 0.5, (1.2, 1, 0.7)), ((0.3, -0.9, 0.15), 0.35, (1, 1, 0.8))):
-        v = b.ico(r, 1, loc=loc, scale=s, rot=(0, 0, b.rng.uniform(0, 90)), color="stone", jit=r * 0.15, floor=0)
-        b.paint(v, mossy)
+                      ((-0.8, 0.6, 0.25), 0.5, (1.2, 1, 0.7)), ((0.3, -0.9, 0.15), 0.35, (1, 1, 0.8)),
+                      ((-0.4, -0.7, 0.1), 0.25, (1.3, 1, 0.7)), ((1.2, -0.5, 0.08), 0.2, (1.2, 1, 0.7))):
+        v = b.ico(r, 2 if r > 0.5 else 1, loc=loc, scale=s, rot=(0, 0, b.rng.uniform(0, 90)), color=stone_color,
+                  jit=r * 0.15, floor=0)
+        b.paint(v, lambda f: {"olive": 2, "grass": 1} if f.normal.z > 0.6 else stone_color(f))
+    pebbles(b, 8, 1.6)
 
 
 @asset("scenery")
 def log_fallen(b):
-    b.cyl(0.3, 0.27, 3.0, seg=7, loc=(0, 0, 0.28), rot=(0, 90, 0),
-          color=lambda f: "lwood" if abs(f.normal.x) > 0.9 else {"dbark": 3, "wood": 1}, jit=0.02)
-    b.limb((0.5, 0, 0.45), (0.7, -0.5, 0.8), 0.07, 0.03, 4, "dbark")
+    bark = lambda f: "lwood" if abs(f.normal.x) > 0.9 else {"dbark": 3, "wood": 2, "dstone": 0.5}
+    b.cyl(0.3, 0.27, 3.0, seg=10, loc=(0, 0, 0.28), rot=(0, 90, 0), color=bark, jit=0.025)
+    for sx in (-1, 1):  # growth rings on the cut ends
+        b.cyl(0.19, 0.19, 0.012, seg=10, loc=(sx * 1.505, 0, 0.28), rot=(0, 90, 0), color="lsand")
+        b.cyl(0.09, 0.09, 0.016, seg=8, loc=(sx * 1.506, 0, 0.28), rot=(0, 90, 0), color="sand")
+    for x, a in ((0.5, 70), (-0.7, 250)):  # branch stubs
+        r = math.radians(a)
+        b.limb((x, 0.22 * math.cos(r), 0.28 + 0.22 * math.sin(r) * 0.6 + 0.1),
+               (x + 0.12, 0.55 * math.cos(r), 0.28 + 0.45 * abs(math.sin(r)) + 0.2), 0.07, 0.03, 5, "dbark")
+    for x in (-0.9, -0.3, 0.6):  # moss
+        b.ico(0.18, 1, loc=(x, b.rng.uniform(-0.08, 0.08), 0.52), scale=(1.8, 1, 0.45), color={"olive": 2, "grass": 2, "lgrass": 1},
+              jit=0.03)
+    for x, y in ((-0.4, 0.3), (-0.55, 0.36)):  # little toadstools
+        b.cyl(0.015, 0.02, 0.07, seg=4, loc=(x, y, 0.04), color="bone")
+        b.lathe([(0.0, 0.0), (0.05, -0.01), (0.04, 0.025), (0.0, 0.04)], seg=6, loc=(x, y, 0.09), color="orange")
 
 
 @asset("scenery")
 def tree_stump(b):
-    b.lathe([(0.48, 0), (0.36, 0.15), (0.32, 0.55)], seg=7,
-            color=lambda f: "lwood" if f.normal.z > 0.9 else "dbark", jit=0.03)
-    for a in (20, 150, 260):
+    b.lathe([(0.56, 0), (0.42, 0.12), (0.34, 0.3), (0.32, 0.55)], seg=9,
+            color=lambda f: "lwood" if f.normal.z > 0.9 else {"dbark": 3, "wood": 1}, jit=0.03)
+    for rad, col in ((0.26, "lsand"), (0.17, "sand"), (0.08, "lsand")):
+        b.cyl(rad, rad, 0.012, seg=9, loc=(0, 0, 0.552), color=col)
+    for a in (20, 90, 160, 230, 300):
         r = math.radians(a)
-        b.limb((0.3 * math.cos(r), 0.3 * math.sin(r), 0.12), (0.7 * math.cos(r), 0.7 * math.sin(r), 0),
-               0.08, 0.04, 4, "dbark")
+        b.limb((0.3 * math.cos(r), 0.3 * math.sin(r), 0.2), (0.78 * math.cos(r), 0.78 * math.sin(r), 0.0),
+               0.1, 0.035, 4, "dbark")
+    b.ico(0.16, 1, loc=(0.3, 0.1, 0.5), scale=(1.4, 1, 0.5), color={"olive": 2, "grass": 1}, jit=0.02)
+    b.cyl(0.014, 0.018, 0.06, seg=4, loc=(0.4, -0.25, 0.04), color="bone")
+    b.lathe([(0.0, 0.0), (0.045, -0.01), (0.035, 0.02), (0.0, 0.035)], seg=6, loc=(0.4, -0.25, 0.08), color="flesh")
 
 
 @asset("scenery")
 def fence_wood(b):
     """2 m fence segment with one post at x=-1; place them every 2 m and cap with fence_post."""
-    b.box((0.12, 0.12, 1.1), (-1, 0, 0.55), color="wood")
+    wood = {"wood": 3, "lwood": 2, "dbark": 1}
+    b.box((0.12, 0.12, 1.1), (-1, 0, 0.55), rot=(0, 0, 0), color=wood, jit=0.006)
     b.cyl(0.085, 0, 0.15, seg=4, loc=(-1, 0, 1.175), rot=(0, 0, 45), color="wood")
+    b.box((0.14, 0.14, 0.04), (-1, 0, 0.02), color="dsoil")
     for z in (0.45, 0.85):
-        b.box((2.0, 0.05, 0.14), (0, -0.08, z), rot=(0, b.rng.uniform(-1.5, 1.5), 0), color={"lwood": 2, "wood": 1})
+        tilt = b.rng.uniform(-1.5, 1.5)
+        b.box((2.0, 0.05, 0.14), (0, -0.08, z), rot=(0, tilt, 0), color={"lwood": 3, "wood": 2, "dbark": 1}, jit=0.004)
+        b.box((0.07, 0.054, 0.15), (1.0, -0.08, z), rot=(0, tilt, 0), color="dbark")  # split end
+        for x in (-0.97, 0.0, 0.97):
+            b.box((0.02, 0.012, 0.02), (x, -0.11, z + 0.02), color="steel")
 
 
 @asset("scenery")
 def fence_post(b):
-    b.box((0.12, 0.12, 1.1), (0, 0, 0.55), color="wood")
+    b.box((0.12, 0.12, 1.1), (0, 0, 0.55), color={"wood": 3, "lwood": 2, "dbark": 1}, jit=0.006)
     b.cyl(0.085, 0, 0.15, seg=4, loc=(0, 0, 1.175), rot=(0, 0, 45), color="wood")
+    b.box((0.14, 0.14, 0.04), (0, 0, 0.02), color="dsoil")
 
 
 @asset("scenery")
 def stone_wall(b):
     """4 m long wall segment, tiles along X."""
     b.box((4.0, 0.42, 1.15), (0, 0, 0.575), color="dstone")
-    for row in range(3):
-        x = -2.0 + (0.0 if row % 2 == 0 else -0.4)
-        z = 0.2 + row * 0.39
+    for row in range(4):
+        x = -2.0 + (0.0 if row % 2 == 0 else -0.35)
+        z = 0.15 + row * 0.29
         while x < 2.0:
-            w = b.rng.uniform(0.55, 0.9)
-            x1 = min(x + w, 2.0)
-            x0 = max(x, -2.0)
-            if x1 - x0 > 0.15:
-                b.box((x1 - x0 - 0.04, 0.5, 0.36), ((x0 + x1) / 2, 0, z), color=STONE, jit=0.015)
+            w = b.rng.uniform(0.4, 0.75)
+            x1, x0 = min(x + w, 2.0), max(x, -2.0)
+            if x1 - x0 > 0.12:
+                hgt = b.rng.uniform(0.25, 0.3)
+                b.box((x1 - x0 - 0.04, b.rng.uniform(0.48, 0.54), hgt), ((x0 + x1) / 2, 0, z), color=STONE, jit=0.02)
             x += w
-    b.box((4.0, 0.56, 0.12), (0, 0, 1.21), color={"lstone": 2, "stone": 1}, cuts=1, jit=0.015)
+    x = -2.0
+    while x < 2.0:  # capstones
+        w = b.rng.uniform(0.5, 0.9)
+        x1, x0 = min(x + w, 2.0), max(x, -2.0)
+        if x1 - x0 > 0.12:
+            b.box((x1 - x0 - 0.03, 0.56, 0.12), ((x0 + x1) / 2, 0, 1.21), color={"lstone": 2, "stone": 1}, jit=0.018, cuts=1)
+        x += w
+    for _ in range(4):
+        b.ico(0.1, 1, loc=(b.rng.uniform(-1.8, 1.8), b.rng.uniform(-0.2, 0.2), 1.25), scale=(1.5, 1, 0.5),
+              color={"olive": 2, "grass": 1}, jit=0.02)
 
 
 @asset("scenery")
 def crate(b):
-    b.box((1, 1, 1), (0, 0, 0.5), color={"lwood": 3, "wood": 1}, cuts=1)
+    plank = {"lwood": 3, "wood": 1}
+    b.box((1, 1, 1), (0, 0, 0.5), color=plank, cuts=1)
+    for z in (0.34, 0.67):  # plank seams on every side
+        for y in (-0.502, 0.502):
+            b.box((1.0, 0.008, 0.012), (0, y, z), color="dbark")
+        for x in (-0.502, 0.502):
+            b.box((0.008, 1.0, 0.012), (x, 0, z), color="dbark")
     t, o = 0.1, 0.5 - 0.05 + 0.015
     for s1 in (-1, 1):
         for s2 in (-1, 1):
@@ -785,41 +1034,103 @@ def crate(b):
             b.box((t, t, 1.03), (s1 * o, s2 * o, 0.5), color="wood")
     for y in (-0.515, 0.515):
         b.box((1.2, 0.03, 0.1), (0, y, 0.5), rot=(0, 45, 0), color="wood")
+        for sx in (-1, 1):
+            for sz in (-1, 1):
+                b.box((0.03, 0.01, 0.03), (sx * 0.43, y * 1.01, 0.5 + sz * 0.43), color="steel")
 
 
 @asset("scenery")
 def barrel(b):
-    b.lathe([(0.32, 0), (0.37, 0.25), (0.4, 0.5), (0.37, 0.75), (0.32, 1.0)], seg=8,
-            color=lambda f: "dbark" if abs(f.normal.z) > 0.9 else {"wood": 2, "lwood": 1})
-    for z, r in ((0.12, 0.355), (0.32, 0.39), (0.68, 0.39), (0.88, 0.355)):
-        b.cyl(r, r, 0.06, seg=8, loc=(0, 0, z), color="gunmetal")
+    staves = lambda f: "dbark" if abs(f.normal.z) > 0.9 else (("wood", "lwood", "wood")[f.index % 3])
+    b.lathe([(0.31, 0), (0.355, 0.12), (0.39, 0.3), (0.4, 0.5), (0.39, 0.7), (0.355, 0.88), (0.31, 1.0)], seg=12,
+            color=staves, jit=0.004)
+    b.cyl(0.275, 0.275, 0.02, seg=12, loc=(0, 0, 0.998), color={"lwood": 3, "wood": 1})
+    b.box((0.55, 0.012, 0.014), (0, 0, 1.008), color="dbark")
+    for z, r in ((0.1, 0.345), (0.3, 0.392), (0.7, 0.392), (0.9, 0.345)):
+        b.cyl(r, r, 0.055, seg=12, loc=(0, 0, z), color={"gunmetal": 2, "steel": 1, "dbark": 1})
+    b.box((0.04, 0.04, 0.012), (0.12, 0.08, 1.006), color="gunmetal")
 
 
 @asset("scenery")
 def barrel_explosive(b):
-    b.lathe([(0.3, 0), (0.3, 0.9)], seg=8, color=lambda f: "steel" if abs(f.normal.z) > 0.9 else "red")
-    for z in (0.05, 0.3, 0.6, 0.85):
-        b.cyl(0.315, 0.315, 0.04, seg=8, loc=(0, 0, z), color="gunmetal")
-    b.cyl(0.305, 0.305, 0.14, seg=8, loc=(0, 0, 0.45), color="yellow")
-    b.cyl(0.05, 0.05, 0.04, seg=6, loc=(0.15, 0, 0.92), color="gunmetal")
+    b.lathe([(0.3, 0), (0.3, 0.9)], seg=12, color=lambda f: "steel" if abs(f.normal.z) > 0.9 else {"red": 4, "roof": 1},
+            jit=0.004)
+    for z in (0.04, 0.3, 0.6, 0.86):
+        b.cyl(0.315, 0.315, 0.04, seg=12, loc=(0, 0, z), color="gunmetal")
+    b.cyl(0.306, 0.306, 0.15, seg=12, loc=(0, 0, 0.45), color=lambda f: "yellow" if f.index % 2 else "black")
+    b.cyl(0.05, 0.05, 0.035, seg=8, loc=(0.15, 0, 0.918), color="gunmetal")
+    b.cyl(0.03, 0.03, 0.02, seg=6, loc=(-0.14, 0.08, 0.912), color="steel")
+    b.box((0.012, 0.17, 0.1), (0.0, -0.308, 0.45), color="black")  # warning plate
+    b.box((0.012, 0.15, 0.08), (0.0, -0.312, 0.45), color="yellow")
+    b.box((0.014, 0.025, 0.05), (0.0, -0.314, 0.46), color="black")
 
 
 @asset("scenery")
 def cabin(b):
-    b.box((4.3, 5.3, 0.3), (0, 0, 0.15), color={"dstone": 2, "stone": 1}, cuts=2)
-    b.box((4, 5, 2.3), (0, 0, 1.45), color={"lwood": 2, "wood": 2}, cuts=3)
-    b.prism(4.9, 5.8, 1.7, loc=(0, 0, 2.6), color={"roof": 4, "dbark": 1})
+    logc = {"lwood": 3, "wood": 3, "dbark": 1}
+    b.box((4.3, 5.3, 0.3), (0, 0, 0.15), color={"dstone": 2, "stone": 1}, cuts=2, jit=0.01)
+    # Walls of stacked round logs, their ends poking out past the corners.
+    b.box((3.9, 4.9, 2.3), (0, 0, 1.45), color="dbark")
+    for i in range(8):
+        z = 0.42 + i * 0.285
+        off = 0.0 if i % 2 == 0 else 0.07
+        for sy in (-1, 1):
+            b.cyl(0.15, 0.15, 4.3 + off, seg=7, loc=(0, sy * 2.4, z), rot=(0, 90, 0), color=logc, jit=0.01)
+        for sx in (-1, 1):
+            b.cyl(0.15, 0.15, 5.3 - off, seg=7, loc=(sx * 1.9, 0, z + 0.14), rot=(90, 0, 0), color=logc, jit=0.01)
+    # Roof: tiled with overlapping shingle rows over a dark deck.
+    b.prism(4.9, 5.8, 1.7, loc=(0, 0, 2.6), color="dbark")
+    th = math.degrees(math.atan2(1.7, 2.45))
+    rows = 7
+    for side in (-1, 1):
+        for k in range(rows):
+            t0, t1 = k / rows, (k + 1) / rows
+            tm = (t0 + t1) / 2
+            ln = math.hypot(2.45 * (t1 - t0), 1.7 * (t1 - t0)) * 1.25
+            b.box((ln, 5.9, 0.05), (side * (2.45 + 0.1) * (1 - tm) , 0, 4.3 - 1.7 * (1 - tm) + 0.04 + 0.0),
+                  rot=(0, side * th, 0), color={"roof": 3, "dbark": 1, "red": 0.5}, jit=0.012)
+    b.box((0.18, 6.0, 0.14), (0, 0, 4.34), color="dbark")
     b.box((4.0, 5.0, 0.1), (0, 0, 2.55), color="dbark")
-    b.box((0.95, 0.08, 1.85), (0, -2.52, 1.22), color="dbark")
-    b.box((0.06, 0.06, 0.06), (0.3, -2.58, 1.2), color="brass")
-    b.box((1.5, 0.7, 0.2), (0, -2.9, 0.1), color="wood")
+    # Front: door in a frame, a porch step and a lantern hook.
+    b.box((1.1, 0.1, 2.0), (0, -2.58, 1.3), color="wood")
+    b.box((0.95, 0.08, 1.85), (0, -2.62, 1.22), color={"dbark": 3, "wood": 1})
+    for x in (-0.3, 0.0, 0.3):
+        b.box((0.012, 0.01, 1.8), (x, -2.665, 1.22), color="black")
+    b.box((0.06, 0.06, 0.06), (0.3, -2.68, 1.2), color="brass")
+    b.box((1.7, 0.8, 0.18), (0, -2.95, 0.09), color={"lwood": 2, "wood": 1}, cuts=1)
+    b.box((1.2, 0.5, 0.16), (0, -3.28, 0.08), color="wood")
+    # Windows with shutters and sills.
+    def window(x, y, face, shut=True):
+        w = (0.95, 0.06, 0.85) if face == "f" else (0.06, 0.95, 0.85)
+        o = 0.0
+        b.box(w, (x, y, 1.55), color="lwood")
+        inner = (0.75, 0.08, 0.65) if face == "f" else (0.08, 0.75, 0.65)
+        b.box(inner, (x, y + (-0.012 if face == "f" else 0), 1.55), color="black")
+        cross_h = (0.75, 0.09, 0.04) if face == "f" else (0.09, 0.75, 0.04)
+        cross_v = (0.04, 0.09, 0.65) if face == "f" else (0.09, 0.04, 0.65)
+        b.box(cross_h, (x, y + (-0.012 if face == "f" else 0), 1.55), color="dbark")
+        b.box(cross_v, (x, y + (-0.012 if face == "f" else 0), 1.55), color="dbark")
+        sill = (1.1, 0.16, 0.06) if face == "f" else (0.16, 1.1, 0.06)
+        b.box(sill, (x + (0 if face == "f" else (0.06 if x > 0 else -0.06)), y + (-0.06 if face == "f" else 0), 1.1), color="wood")
+        if shut:
+            for s in (-1, 1):
+                sh = (0.42, 0.04, 0.85) if face == "f" else (0.04, 0.42, 0.85)
+                dx = s * 0.7 if face == "f" else 0
+                dy = 0 if face == "f" else s * 0.7
+                b.box(sh, (x + dx, y + dy + (-0.03 if face == "f" else 0), 1.55), color={"wood": 2, "dbark": 1})
     for x in (-1.35, 1.35):
-        b.box((0.95, 0.06, 0.85), (x, -2.51, 1.55), color="lwood")
-        b.box((0.75, 0.08, 0.65), (x, -2.52, 1.55), color="black")
-    for x in (-2.01, 2.01):
-        b.box((0.06, 0.95, 0.85), (x, 0.6, 1.55), color="lwood")
-        b.box((0.08, 0.75, 0.65), (x, 0.6, 1.55), color="black")
-    b.box((0.6, 0.6, 2.4), (1.2, 1.4, 3.3), color=STONE, cuts=1, jit=0.02)
+        window(x, -2.6, "f")
+    for x in (-2.1, 2.1):
+        window(x, 0.6, "s")
+    # Chimney with a cap, and a stack of firewood against the +X wall.
+    b.box((0.7, 0.7, 2.4), (1.2, 1.4, 3.3), color=STONE, cuts=1, jit=0.02)
+    b.box((0.85, 0.85, 0.1), (1.2, 1.4, 4.55), color="lstone")
+    b.box((0.4, 0.4, 0.1), (1.2, 1.4, 4.65), color="black")
+    for row in range(3):
+        for k in range(4 - row):
+            b.cyl(0.09, 0.09, 0.6, seg=6, loc=(2.35, -1.6 + k * 0.2 + row * 0.1, 0.12 + row * 0.16), rot=(0, 90, 0),
+                  color={"lwood": 2, "wood": 1, "bone": 0.3})
+    b.box((0.7, 0.7, 0.04), (-1.9, 3.0, 0.02), color="dbark")  # doormat-ish boards by the back
 
 
 @asset("scenery")
@@ -925,27 +1236,43 @@ def ruins_arch(b):
 
 @asset("scenery")
 def campfire(b):
-    b.cyl(0.55, 0.5, 0.04, seg=8, loc=(0, 0, 0.02), color={"dsoil": 2, "black": 1})
-    for k in range(9):
-        a = 2 * math.pi * k / 9
-        b.ico(0.13, 1, loc=(0.6 * math.cos(a), 0.6 * math.sin(a), 0.07), scale=(1.2, 1, 0.8),
-              color=STONE, jit=0.02, floor=0)
-    for k in range(4):
-        a = math.radians(45 + 90 * k)
-        b.limb((0.4 * math.cos(a), 0.4 * math.sin(a), 0.03), (0.05 * math.cos(a), 0.05 * math.sin(a), 0.45),
-               0.055, 0.04, 5, {"dbark": 2, "black": 1})
+    b.cyl(0.55, 0.5, 0.04, seg=10, loc=(0, 0, 0.02), color={"dsoil": 2, "black": 1})
+    b.cyl(0.35, 0.3, 0.03, seg=8, loc=(0, 0, 0.05), color={"black": 2, "dstone": 1, "stone": 1})  # ash bed
+    for k in range(11):
+        a = 2 * math.pi * k / 11 + b.rng.uniform(-0.1, 0.1)
+        r = b.rng.uniform(0.1, 0.16)
+        b.ico(r, 1, loc=(0.6 * math.cos(a), 0.6 * math.sin(a), r * 0.55), scale=(1.2, 1, 0.8),
+              rot=(0, 0, math.degrees(a)), color=STONE, jit=0.025, floor=0)
+    for k in range(5):  # logs leaning together
+        a = math.radians(30 + 72 * k)
+        b.limb((0.45 * math.cos(a), 0.45 * math.sin(a), 0.07), (0.05 * math.cos(a), 0.05 * math.sin(a), 0.5),
+               0.06, 0.045, 6, {"dbark": 2, "black": 1, "wood": 1})
+        b.cyl(0.05, 0.05, 0.012, seg=6, loc=(0.46 * math.cos(a), 0.46 * math.sin(a), 0.07), rot=(0, 90, math.degrees(a)),
+              color="sand")
+    b.box((0.7, 0.07, 0.07), (0, 0, 0.1), rot=(0, 0, 25), color={"dbark": 2, "black": 1})  # a charred log below
     b.cyl(0.25, 0, 0.6, seg=5, loc=(0, 0, 0.33), color="orange", glow=True)
     b.cyl(0.14, 0, 0.75, seg=4, loc=(0.03, 0.02, 0.4), rot=(0, 0, 30), color="yellow", glow=True)
     b.cyl(0.08, 0, 0.35, seg=4, loc=(-0.14, 0.08, 0.25), color="orange", glow=True)
+    for k in range(5):
+        a = b.rng.uniform(0, 6.28)
+        b.box((0.03, 0.03, 0.03), (0.28 * math.cos(a), 0.28 * math.sin(a), 0.07), color="orange", glow=True)
 
 
 @asset("scenery")
 def signpost(b):
-    b.box((0.12, 0.12, 1.8), (0, 0, 0.9), color="wood")
+    b.box((0.12, 0.12, 1.8), (0, 0, 0.9), color={"wood": 3, "dbark": 1}, jit=0.005)
+    b.cyl(0.085, 0, 0.12, seg=4, loc=(0, 0, 1.86), rot=(0, 0, 45), color="wood")
+    b.ico(0.12, 1, loc=(0.0, 0.0, 0.04), scale=(1.4, 1.4, 0.4), color={"olive": 2, "grass": 1}, jit=0.02)
     b.slab([(-0.1, -0.13), (0.7, -0.13), (0.85, 0), (0.7, 0.13), (-0.1, 0.13)], 0.05, loc=(0, -0.09, 1.5),
-           color="lwood")
+           color={"lwood": 3, "wood": 1})
     b.slab([(0.1, -0.12), (-0.6, -0.12), (-0.75, 0), (-0.6, 0.12), (0.1, 0.12)], 0.05, loc=(0, -0.09, 1.15),
-           rot=(0, 0, -25), color="lwood")
+           rot=(0, 0, -25), color={"lwood": 3, "wood": 1})
+    for z, w in ((1.5, 0.45), (1.505, 0.28)):  # carved lettering
+        b.box((w, 0.012, 0.028), (0.28, -0.12, z), color="dbark")
+    with b.at(loc=(0, -0.09, 1.15), rot=(0, 0, -25)):
+        b.box((0.4, 0.012, 0.028), (-0.3, -0.03, 0.0), color="dbark")
+    for x in (0.65, -0.1):
+        b.box((0.02, 0.01, 0.02), (x, -0.12, 1.5), color="steel")
 
 
 @asset("scenery")
@@ -965,44 +1292,78 @@ def bridge_wood(b):
 
 @asset("scenery")
 def well(b):
-    b.cyl(0.85, 0.85, 0.02, seg=10, loc=(0, 0, 0.55), color="dwater")
-    for course in range(2):
-        for k in range(10):
-            a = 360 * (k + course * 0.5) / 10
+    b.cyl(0.85, 0.85, 0.02, seg=12, loc=(0, 0, 0.55), color="dwater")
+    for course in range(3):
+        for k in range(12):
+            a = 360 * (k + course * 0.5) / 12
             with b.at(rot=(0, 0, a)):
-                b.box((0.34, 0.6, 0.38), (0.82, 0, 0.2 + course * 0.4), color=STONE, jit=0.015)
+                b.box((0.3, b.rng.uniform(0.52, 0.62), 0.3), (0.84, 0, 0.17 + course * 0.31), color=STONE, jit=0.02)
+    for k in range(6):
+        b.ico(0.08, 1, loc=(0.9 * math.cos(k), 0.9 * math.sin(k), 0.95), scale=(1.4, 1, 0.5), color={"olive": 2, "grass": 1},
+              jit=0.02)
     for x in (-0.95, 0.95):
-        b.box((0.14, 0.14, 2.0), (x, 0, 1.4), color="wood")
-    b.prism(1.3, 2.5, 0.7, loc=(0, 0, 2.35), rot=(0, 0, 90), color={"roof": 3, "dbark": 1})
+        b.box((0.14, 0.14, 2.0), (x, 0, 1.4), color={"wood": 2, "dbark": 1})
+    for sy in (-1, 1):
+        b.beam((-0.95, 0, 2.3), (-0.55, sy * 0.15, 1.7), 0.07, color="wood")
+        b.beam((0.95, 0, 2.3), (0.55, sy * 0.15, 1.7), 0.07, color="wood")
+    b.prism(1.3, 2.5, 0.7, loc=(0, 0, 2.35), rot=(0, 0, 90), color="dbark")
+    th = math.degrees(math.atan2(0.7, 0.65))
+    for side in (-1, 1):
+        for k in range(3):
+            tm = (k + 0.5) / 3
+            b.box((2.65, 0.5, 0.04), (0, side * 0.72 * (1 - tm), 3.05 - 0.7 * (1 - tm) + 0.05),
+                  rot=(-side * th, 0, 0), color={"roof": 3, "dbark": 1}, jit=0.01)
     b.cyl(0.06, 0.06, 1.9, seg=6, loc=(0, 0, 1.9), rot=(0, 90, 0), color="lwood")
     b.box((0.02, 0.02, 0.6), (0, 0, 1.6), color="lsand")
-    b.lathe([(0.12, 0), (0.15, 0.22)], seg=6, loc=(0, 0, 1.08), color="wood")
+    b.lathe([(0.12, 0), (0.15, 0.22)], seg=8, loc=(0, 0, 1.08), color="wood")
+    b.cyl(0.155, 0.155, 0.025, seg=8, loc=(0, 0, 1.14), color="gunmetal")
+    b.cyl(0.14, 0.14, 0.025, seg=8, loc=(0, 0, 1.22), color="gunmetal")
+    b.limb((0.0, 0.0, 1.33), (0.0, 0.0, 1.9), 0.012, 0.012, 3, "lsand")
+    b.box((0.04, 0.3, 0.04), (0.95, 0.15, 1.7), color="dbark")  # crank
+    b.box((0.04, 0.04, 0.25), (0.95, 0.3, 1.58), color="dbark")
 
 
 @asset("scenery")
 def lamp_post(b):
-    b.box((0.14, 0.14, 2.4), (0, 0, 1.2), color="dbark")
+    b.box((0.3, 0.3, 0.12), (0, 0, 0.06), color="stone", jit=0.01)
+    b.box((0.14, 0.14, 2.4), (0, 0, 1.2), color={"dbark": 3, "wood": 1}, jit=0.004)
+    b.box((0.18, 0.18, 0.08), (0, 0, 0.16), color="gunmetal")
     b.box((0.5, 0.08, 0.08), (0.22, 0, 2.3), color="dbark")
+    b.beam((0.02, 0, 2.0), (0.3, 0, 2.28), 0.05, color="dbark")
     b.box((0.02, 0.02, 0.15), (0.42, 0, 2.2), color="gunmetal")
+    b.cyl(0.03, 0.03, 0.04, seg=6, loc=(0.42, 0, 2.3), color="brass")
     with b.at(loc=(0.42, 0, 1.98)):
         b.box((0.2, 0.2, 0.03), (0, 0, 0.13), color="gunmetal")
         b.cyl(0.14, 0, 0.1, seg=4, loc=(0, 0, 0.19), rot=(0, 0, 45), color="gunmetal")
+        b.cyl(0.03, 0.03, 0.05, seg=6, loc=(0, 0, 0.26), color="gunmetal")
         b.box((0.2, 0.2, 0.03), (0, 0, -0.13), color="gunmetal")
+        b.cyl(0.0, 0.1, 0.06, seg=4, loc=(0, 0, -0.17), rot=(0, 0, 45), color="gunmetal")
         b.box((0.15, 0.15, 0.24), (0, 0, 0), color="yellow", glow=True)
         for sx in (-1, 1):
             for sy in (-1, 1):
                 b.box((0.025, 0.025, 0.26), (sx * 0.09, sy * 0.09, 0), color="gunmetal")
+        b.box((0.17, 0.005, 0.005), (0, 0, 0.0), color="black")
+        b.box((0.005, 0.17, 0.005), (0, 0, 0.0), color="black")
 
 
 @asset("scenery")
 def tent(b):
-    b.prism(2.2, 2.6, 1.5, color={"olive": 3, "dgrass": 1})
-    b.poly([(-0.45, -1.31, 0), (0.45, -1.31, 0), (0, -1.31, 0.95)], [(0, 1, 2)], color="black")
+    canvas = {"olive": 3, "dgrass": 1, "dbark": 0.4}
+    b.box((2.5, 2.9, 0.02), (0, 0, 0.01), color="dbark")  # groundsheet
+    b.prism(2.2, 2.6, 1.5, color=canvas)
+    b.box((0.05, 2.8, 0.05), (0, 0, 1.5), color="wood")  # ridge pole
+    b.poly([(-0.45, -1.31, 0.02), (0.45, -1.31, 0.02), (0, -1.31, 0.95)], [(0, 1, 2)], color="black")
+    for sx in (-1, 1):  # tied-back door flaps
+        b.poly([(sx * 0.45, -1.31, 0.02), (sx * 0.95, -1.36, 0.02), (sx * 0.5, -1.31, 0.8)], [(0, 1, 2)],
+               color={"olive": 2, "dgrass": 1})
     for y in (-1.35, 1.35):
         b.box((0.05, 0.05, 1.7), (0, y, 0.8), color="wood")
     for sx in (-1, 1):
         for sy in (-1, 1):
-            b.limb((sx * 1.1, sy * 1.3, 0.02), (sx * 1.5, sy * 1.6, 0.0), 0.02, 0.02, 3, "lsand")
+            b.limb((sx * 1.1, sy * 1.3, 0.02), (sx * 1.55, sy * 1.7, 0.0), 0.012, 0.012, 3, "lsand")
+            b.limb((sx * 1.55, sy * 1.7, 0.18), (sx * 1.55, sy * 1.7, 0.0), 0.02, 0.02, 3, "wood")
+        for t in (0.33, 0.66):  # stitched seam patches
+            b.box((0.5, 0.03, 0.4), (sx * 0.55, -0.0 + t, 0.5 + (1 - t) * 0.3), rot=(0, sx * 34, 0), color="dgrass")
 
 
 @asset("scenery")
@@ -1028,99 +1389,167 @@ FWD = (-90, 0, 0)  # rotates a primitive's +Z axis to +Y (forward)
 
 @asset("weapons")
 def weapon_knife(b):
-    b.cyl(0.016, 0.014, 0.11, seg=6, loc=(0, 0, 0), rot=FWD, color="black")
-    b.box((0.06, 0.012, 0.025), (0, 0.06, 0.001), color="gunmetal")
-    b.slab([(0.065, -0.012), (0.18, -0.012), (0.255, 0.004), (0.2, 0.016), (0.065, 0.016)], 0.005,
-           plane="YZ", color="chrome")
-    b.box((0.032, 0.012, 0.022), (0, -0.06, 0), color="gunmetal")
+    wrap = lambda f: "black" if f.index % 2 else "gunmetal"
+    b.cyl(0.016, 0.014, 0.11, seg=8, loc=(0, 0, 0), rot=FWD, color=wrap)
+    for y in (-0.035, -0.012, 0.012, 0.035):
+        b.cyl(0.0185, 0.0185, 0.006, seg=8, loc=(0, y, 0), rot=FWD, color="steel")
+    b.cyl(0.02, 0.016, 0.02, seg=8, loc=(0, -0.065, 0), rot=FWD, color="chrome")  # pommel
+    b.box((0.066, 0.014, 0.028), (0, 0.062, 0.001), color="gunmetal")  # guard
+    b.box((0.012, 0.016, 0.02), (0, 0.065, 0.02), color="gunmetal")
+    b.slab([(0.075, -0.012), (0.18, -0.012), (0.258, 0.004), (0.205, 0.016), (0.075, 0.016)], 0.006,
+           plane="YZ", color={"chrome": 3, "steel": 1})
+    b.slab([(0.085, -0.002), (0.17, -0.002), (0.2, 0.004), (0.085, 0.006)], 0.0085, plane="YZ", color="steel")  # fuller
+    b.slab([(0.15, 0.016), (0.205, 0.016), (0.172, 0.02)], 0.002, plane="YZ", color="white")  # edge glint
 
 
 @asset("weapons")
 def weapon_pistol(b):
-    b.box((0.032, 0.2, 0.038), (0, 0.06, 0.07), color="gunmetal")
-    b.box((0.03, 0.17, 0.028), (0, 0.045, 0.04), color="black")
-    b.cyl(0.009, 0.009, 0.02, seg=6, loc=(0, 0.165, 0.07), rot=FWD, color="black")
+    b.box((0.032, 0.2, 0.038), (0, 0.06, 0.07), color={"gunmetal": 3, "black": 1})  # slide
+    for y in (0.0, 0.015, 0.03):  # rear serrations
+        b.box((0.034, 0.005, 0.03), (0, y - 0.002, 0.072), color="black")
+    b.box((0.034, 0.05, 0.016), (0, 0.075, 0.082), color="black")  # ejection port
+    b.box((0.03, 0.17, 0.028), (0, 0.045, 0.04), color="black")  # frame
+    b.box((0.03, 0.06, 0.008), (0, 0.11, 0.021), color="steel")  # accessory rail
+    b.cyl(0.009, 0.009, 0.02, seg=8, loc=(0, 0.165, 0.07), rot=FWD, color="black")
+    b.cyl(0.013, 0.013, 0.012, seg=8, loc=(0, 0.158, 0.07), rot=FWD, color="steel")
     b.box((0.03, 0.05, 0.12), (0, -0.01, -0.02), rot=(-14, 0, 0), color={"dbark": 1})
+    for z in (-0.045, -0.025, -0.005, 0.015):  # grip checkering
+        b.box((0.032, 0.046, 0.007), (0, -0.01 + (z + 0.02) * -0.25 + 0.0, z), rot=(-14, 0, 0), color="black")
     b.box((0.032, 0.035, 0.08), (0, -0.012, -0.015), rot=(-14, 0, 0), color="black")
-    b.box((0.006, 0.05, 0.006), (0, 0.04, 0.0), color="black")
+    b.box((0.036, 0.042, 0.012), (0, -0.034, -0.082), rot=(-14, 0, 0), color="gunmetal")  # mag baseplate
+    b.box((0.006, 0.05, 0.006), (0, 0.04, 0.0), color="black")  # trigger guard bottom
     b.box((0.006, 0.006, 0.03), (0, 0.065, 0.015), color="black")
-    b.box((0.005, 0.008, 0.022), (0, 0.035, 0.018), rot=(20, 0, 0), color="steel")
-    b.box((0.006, 0.01, 0.012), (0, 0.15, 0.094), color="black")
-    b.box((0.022, 0.01, 0.012), (0, -0.033, 0.094), color="black")
+    b.box((0.006, 0.006, 0.03), (0, 0.016, 0.015), color="black")
+    b.box((0.005, 0.008, 0.022), (0, 0.035, 0.018), rot=(20, 0, 0), color="steel")  # trigger
+    b.box((0.006, 0.01, 0.012), (0, 0.15, 0.094), color="black")  # front sight
+    b.box((0.022, 0.01, 0.012), (0, -0.033, 0.094), color="black")  # rear sight
+    b.box((0.008, 0.012, 0.014), (0, -0.045, 0.082), rot=(30, 0, 0), color="steel")  # hammer
+    b.box((0.004, 0.012, 0.004), (0.0, -0.034, 0.093), color="white")
 
 
 @asset("weapons")
 def weapon_shotgun(b):
-    b.cyl(0.016, 0.016, 0.62, seg=8, loc=(0, 0.48, 0.045), rot=FWD, color="steel")
-    b.cyl(0.014, 0.014, 0.5, seg=8, loc=(0, 0.42, 0.012), rot=FWD, color="gunmetal")
+    b.cyl(0.016, 0.016, 0.62, seg=10, loc=(0, 0.48, 0.045), rot=FWD, color="steel")
+    b.cyl(0.014, 0.014, 0.5, seg=10, loc=(0, 0.42, 0.012), rot=FWD, color="gunmetal")
+    b.cyl(0.0175, 0.0175, 0.012, seg=10, loc=(0, 0.72, 0.012), rot=FWD, color="steel")  # mag cap
+    for y in (0.25, 0.55):
+        b.cyl(0.021, 0.021, 0.02, seg=8, loc=(0, y, 0.03), rot=FWD, color="gunmetal")  # barrel bands
     b.box((0.045, 0.22, 0.07), (0, 0.07, 0.03), color="gunmetal")
+    b.box((0.047, 0.07, 0.02), (0, 0.06, 0.065), color="black")  # ejection port
     b.box((0.052, 0.18, 0.042), (0, 0.38, 0.005), color={"wood": 2, "lwood": 1}, cuts=1)
-    b.box((0.04, 0.3, 0.07), (0, -0.17, 0.0), rot=(8, 0, 0), color="wood")
+    for y in (0.31, 0.34, 0.37, 0.4, 0.43):  # pump ridges
+        b.box((0.056, 0.008, 0.046), (0, y, 0.005), color="dbark")
+    b.box((0.04, 0.3, 0.07), (0, -0.17, 0.0), rot=(8, 0, 0), color={"wood": 3, "lwood": 1})
     b.box((0.044, 0.02, 0.085), (0, -0.32, -0.015), rot=(8, 0, 0), color="black")
     b.box((0.034, 0.055, 0.095), (0, -0.02, -0.04), rot=(-22, 0, 0), color="wood")
     b.box((0.006, 0.06, 0.006), (0, 0.04, -0.012), color="black")
-    b.box((0.012, 0.012, 0.012), (0, 0.78, 0.066), color="brass")
+    b.box((0.006, 0.006, 0.026), (0, 0.07, -0.0), color="black")  # trigger guard
+    b.box((0.012, 0.012, 0.012), (0, 0.78, 0.066), color="brass")  # bead sight
     b.box((0.046, 0.06, 0.01), (0, 0.08, 0.066), color="steel")
+    b.cyl(0.006, 0.006, 0.02, seg=4, loc=(0.03, 0.2, -0.02), rot=(0, 90, 0), color="brass")  # swivel
+    b.box((0.02, 0.012, 0.012), (0, -0.28, -0.04), color="steel")
 
 
 @asset("weapons")
 def weapon_rifle(b):
     b.box((0.05, 0.3, 0.08), (0, 0.1, 0.03), color="gunmetal", cuts=1)
     b.box((0.056, 0.22, 0.06), (0, 0.36, 0.03), color={"olive": 2, "dgrass": 1}, cuts=2)
-    b.cyl(0.011, 0.011, 0.26, seg=6, loc=(0, 0.58, 0.04), rot=FWD, color="black")
-    b.cyl(0.017, 0.017, 0.06, seg=6, loc=(0, 0.72, 0.04), rot=FWD, color="steel")
-    b.box((0.032, 0.075, 0.17), (0, 0.15, -0.07), rot=(20, 0, 0), color="black")
+    for y in (0.3, 0.34, 0.38, 0.42):  # handguard vents
+        for z in (0.015, 0.045):
+            b.box((0.058, 0.014, 0.01), (0, y, z), color="black")
+    b.cyl(0.011, 0.011, 0.26, seg=8, loc=(0, 0.58, 0.04), rot=FWD, color="black")
+    b.cyl(0.017, 0.017, 0.06, seg=8, loc=(0, 0.72, 0.04), rot=FWD, color="steel")
+    for a in (0, 90):  # flash-hider slots
+        b.box((0.004, 0.04, 0.034), (0, 0.72, 0.04), rot=(a, 0, 0), color="black")
+    b.cyl(0.008, 0.008, 0.3, seg=6, loc=(0, 0.36, 0.075), rot=FWD, color="steel")  # gas tube
+    # curved magazine as three stepped pieces
+    b.box((0.032, 0.075, 0.1), (0, 0.15, -0.045), rot=(10, 0, 0), color="black")
+    b.box((0.032, 0.075, 0.08), (0, 0.17, -0.115), rot=(20, 0, 0), color="black")
+    b.box((0.034, 0.08, 0.016), (0, 0.185, -0.158), rot=(28, 0, 0), color="gunmetal")
     b.box((0.034, 0.05, 0.1), (0, -0.02, -0.045), rot=(-20, 0, 0), color="black")
     b.box((0.042, 0.24, 0.07), (0, -0.17, 0.015), color={"olive": 2, "dgrass": 1})
     b.box((0.046, 0.02, 0.1), (0, -0.29, 0.0), color="black")
-    b.box((0.014, 0.14, 0.03), (0, 0.1, 0.085), color="black")
-    b.box((0.01, 0.01, 0.045), (0, 0.45, 0.075), color="black")
+    b.box((0.014, 0.14, 0.03), (0, 0.1, 0.085), color="black")  # rail
+    for y in (0.04, 0.08, 0.12, 0.16):
+        b.box((0.016, 0.01, 0.008), (0, y, 0.102), color="gunmetal")
+    b.box((0.01, 0.01, 0.045), (0, 0.45, 0.075), color="black")  # front sight
+    b.box((0.03, 0.005, 0.03), (0, 0.45, 0.085), color="black")
     b.box((0.006, 0.006, 0.01), (0.026, 0.06, 0.04), color="red")
+    b.box((0.012, 0.03, 0.012), (0.03, 0.1, 0.045), color="steel")  # charging handle
+    b.box((0.006, 0.05, 0.006), (0, 0.04, -0.01), color="black")
 
 
 @asset("weapons")
 def weapon_rocket_launcher(b):
-    b.cyl(0.07, 0.07, 1.0, seg=8, loc=(0, 0.2, 0.08), rot=FWD, color={"olive": 3, "dgrass": 1})
-    b.cyl(0.086, 0.086, 0.1, seg=8, loc=(0, 0.66, 0.08), rot=FWD, color="gunmetal")
-    b.cyl(0.095, 0.07, 0.12, seg=8, loc=(0, -0.33, 0.08), rot=FWD, color="gunmetal")
-    b.cyl(0.075, 0.075, 0.04, seg=8, loc=(0, 0.2, 0.08), rot=FWD, color="yellow")
-    b.cyl(0.055, 0, 0.15, seg=6, loc=(0, 0.775, 0.08), rot=FWD, color="red")
+    b.cyl(0.07, 0.07, 1.0, seg=12, loc=(0, 0.2, 0.08), rot=FWD, color={"olive": 3, "dgrass": 1})
+    b.cyl(0.086, 0.086, 0.1, seg=12, loc=(0, 0.66, 0.08), rot=FWD, color="gunmetal")
+    b.cyl(0.095, 0.07, 0.12, seg=12, loc=(0, -0.33, 0.08), rot=FWD, color="gunmetal")
+    for y in (-0.15, 0.05, 0.45):
+        b.cyl(0.0745, 0.0745, 0.02, seg=12, loc=(0, y, 0.08), rot=FWD, color="steel")
+    b.cyl(0.075, 0.075, 0.04, seg=12, loc=(0, 0.2, 0.08), rot=FWD, color="yellow")
+    b.cyl(0.055, 0, 0.15, seg=8, loc=(0, 0.775, 0.08), rot=FWD, color="red")
+    b.cyl(0.058, 0.058, 0.02, seg=8, loc=(0, 0.69, 0.08), rot=FWD, color="steel")
     b.box((0.035, 0.05, 0.11), (0, 0.0, -0.03), rot=(-18, 0, 0), color="black")
     b.box((0.035, 0.05, 0.1), (0, 0.32, -0.02), color="black")
+    b.box((0.006, 0.07, 0.006), (0, 0.025, -0.0), color="black")
     b.box((0.03, 0.12, 0.06), (-0.085, 0.18, 0.15), color="gunmetal")
     b.box((0.026, 0.01, 0.045), (-0.085, 0.245, 0.15), color="cyan", glow=True)
     b.box((0.09, 0.2, 0.03), (0, -0.12, 0.165), color="black")
+    b.box((0.012, 0.012, 0.05), (0.0, 0.55, 0.16), color="black")  # front sight
+    b.box((0.05, 0.03, 0.04), (0, -0.2, 0.19), color="gunmetal")  # rear sight block
+    b.box((0.012, 0.04, 0.02), (0, -0.2, 0.205), color="black")
+    b.box((0.13, 0.12, 0.012), (0, -0.28, -0.02), rot=(0, 0, 0), color="black")  # shoulder pad
+    b.cyl(0.02, 0.02, 0.012, seg=6, loc=(0.0, 0.4, 0.152), color="orange")  # stencilled warning
+    b.box((0.002, 0.14, 0.02), (0.0715, 0.0, 0.08), color="white")  # arming stripe
 
 
 @asset("weapons")
 def weapon_plasma_rifle(b):
     b.box((0.07, 0.42, 0.09), (0, 0.12, 0.03), color={"steel": 2, "purple": 1}, cuts=1)
     b.box((0.075, 0.2, 0.03), (0, 0.15, 0.09), color="purple")
-    b.cyl(0.02, 0.02, 0.24, seg=6, loc=(0, 0.43, 0.04), rot=FWD, color="gunmetal")
+    for y in (0.0, 0.05, 0.1, 0.15):  # heat-sink fins
+        b.box((0.078, 0.012, 0.04), (0, y + 0.05, 0.105), color="gunmetal")
+    b.cyl(0.02, 0.02, 0.24, seg=8, loc=(0, 0.43, 0.04), rot=FWD, color="gunmetal")
     for y in (0.36, 0.42, 0.48):
-        b.cyl(0.045, 0.045, 0.022, seg=8, loc=(0, y, 0.04), rot=FWD, color="cyan", glow=True)
+        b.cyl(0.045, 0.045, 0.022, seg=10, loc=(0, y, 0.04), rot=FWD, color="cyan", glow=True)
+        b.cyl(0.049, 0.049, 0.006, seg=10, loc=(0, y + 0.014, 0.04), rot=FWD, color="steel")
     b.cyl(0.035, 0.018, 0.06, seg=8, loc=(0, 0.56, 0.04), rot=FWD, color="chrome")
     b.box((0.04, 0.09, 0.05), (0.04, 0.0, 0.03), color="cyan", glow=True)
+    b.box((0.074, 0.1, 0.012), (0, 0.0, 0.0), color="gunmetal")
+    for y in (0.22, 0.26, 0.3):  # side vents
+        b.box((0.074, 0.012, 0.03), (0, y, 0.02), color="black")
     b.box((0.036, 0.05, 0.1), (0, -0.04, -0.05), rot=(-20, 0, 0), color="black")
     b.box((0.05, 0.18, 0.07), (0, -0.17, 0.02), rot=(5, 0, 0), color="purple")
+    b.box((0.054, 0.02, 0.08), (0, -0.265, 0.02), color="gunmetal")
     b.box((0.012, 0.1, 0.02), (0, 0.1, 0.11), color="black")
+    b.box((0.006, 0.03, 0.006), (0, 0.24, 0.07), color="cyan", glow=True)
+    b.box((0.006, 0.006, 0.026), (0, 0.04, -0.01), color="black")
 
 
 @asset("weapons")
 def weapon_grenade(b):
-    b.lathe([(0, 0), (0.025, 0.005), (0.033, 0.025), (0.031, 0.05), (0.018, 0.068), (0, 0.072)], seg=8,
-            color={"olive": 3, "dgrass": 1})
-    b.cyl(0.012, 0.012, 0.025, seg=6, loc=(0, 0, 0.078), color="gunmetal")
-    b.box((0.012, 0.008, 0.06), (0.025, 0, 0.06), rot=(0, 20, 0), color="steel")
-    b.ring(0.012, 0.004, 6, loc=(-0.018, 0, 0.084), rot=(90, 0, 0), color="chrome")
+    body = lambda f: {"olive": 3, "dgrass": 1} if (f.index % 3) else "dgrass"
+    b.lathe([(0, 0), (0.025, 0.005), (0.033, 0.015), (0.034, 0.03), (0.032, 0.045), (0.025, 0.06), (0.016, 0.068),
+             (0, 0.072)], seg=10, color=body)
+    for z in (0.02, 0.037):  # segment grooves
+        b.cyl(0.0345, 0.0345, 0.004, seg=10, loc=(0, 0, z), color="black")
+    b.cyl(0.012, 0.012, 0.025, seg=8, loc=(0, 0, 0.078), color="gunmetal")
+    b.cyl(0.016, 0.016, 0.006, seg=8, loc=(0, 0, 0.068), color="steel")
+    b.box((0.012, 0.008, 0.06), (0.025, 0, 0.06), rot=(0, 20, 0), color="steel")  # spoon
+    b.box((0.012, 0.008, 0.016), (0.034, 0, 0.034), rot=(0, 20, 0), color="steel")
+    b.ring(0.012, 0.004, 8, loc=(-0.018, 0, 0.084), rot=(90, 0, 0), color="chrome")
+    b.box((0.004, 0.004, 0.02), (0.0, 0.0, 0.092), color="chrome")  # pin
 
 
 # ============================== PICKUPS ====================================
 @asset("pickups")
 def pickup_health_vial(b):
-    b.lathe([(0.08, 0), (0.11, 0.05), (0.11, 0.2), (0.05, 0.25)], seg=8, color="red", glow=True)
-    b.lathe([(0.05, 0.25), (0.045, 0.31)], seg=8, color="chrome")
-    b.lathe([(0.052, 0.31), (0.048, 0.36)], seg=6, color="lwood")
+    b.lathe([(0.0, 0.0), (0.08, 0.0), (0.11, 0.05), (0.115, 0.12), (0.11, 0.2), (0.07, 0.24), (0.05, 0.25)], seg=10,
+            color="red", glow=True)
+    b.ico(0.05, 1, loc=(-0.05, -0.08, 0.17), scale=(0.5, 0.5, 1.4), color="white", glow=True)  # glass glint
+    b.lathe([(0.05, 0.25), (0.052, 0.27), (0.045, 0.31)], seg=8, color="chrome")
+    b.lathe([(0.056, 0.31), (0.056, 0.34), (0.05, 0.37)], seg=8, color={"lwood": 2, "wood": 1})
+    b.cyl(0.12, 0.12, 0.02, seg=10, loc=(0, 0, 0.012), color="steel")
 
 
 @asset("pickups")
@@ -1151,9 +1580,11 @@ def pickup_armor(b):
 @asset("pickups")
 def pickup_armor_shard(b):
     b.slab([(-0.15, 0.35), (0.15, 0.35), (0.15, 0.15), (0, 0), (-0.15, 0.15)], 0.05, loc=(0, 0, 0.1),
-           color="steel")
+           color={"steel": 2, "chrome": 1})
     b.slab([(-0.08, 0.3), (0.08, 0.3), (0.08, 0.18), (0, 0.09), (-0.08, 0.18)], 0.06, loc=(0, 0, 0.1),
            color="cyan", glow=True)
+    for x in (-0.12, 0.12):
+        b.box((0.025, 0.06, 0.025), (x, 0, 0.42), color="gunmetal")  # rivets
 
 
 @asset("pickups")
@@ -1196,11 +1627,14 @@ def pickup_ammo_cells(b):
 
 
 def key(b, color):
-    b.ring(0.08, 0.03, 8, width=0.03, loc=(0, 0, 0.34), rot=(90, 0, 0), color=color, glow=True)
+    b.ring(0.08, 0.03, 10, width=0.03, loc=(0, 0, 0.34), rot=(90, 0, 0), color=color, glow=True)
     b.box((0.03, 0.03, 0.24), (0, 0, 0.15), color=color, glow=True)
     b.box((0.06, 0.03, 0.03), (0.045, 0, 0.05), color=color, glow=True)
     b.box((0.045, 0.03, 0.03), (0.037, 0, 0.11), color=color, glow=True)
+    b.box((0.03, 0.03, 0.025), (0.03, 0, 0.17), color=color, glow=True)
     b.box((0.04, 0.035, 0.04), (0, 0, 0.34), color="gunmetal")
+    b.box((0.06, 0.04, 0.012), (0, 0, 0.03), color="brass")
+    b.box((0.04, 0.04, 0.012), (0, 0, 0.24), color="brass")
 
 
 @asset("pickups")
@@ -1248,79 +1682,148 @@ def powerup_mega_health(b):
 
 @asset("pickups")
 def pickup_gem(b):
-    b.lathe([(0, 0), (0.13, 0.18), (0.1, 0.24), (0, 0.27)], seg=6, loc=(0, 0, 0.12), color="toxic", glow=True)
+    b.lathe([(0, 0), (0.07, 0.07), (0.13, 0.16), (0.12, 0.2), (0.1, 0.24), (0.05, 0.27), (0, 0.28)], seg=8,
+            loc=(0, 0, 0.12), color=lambda f: {"toxic": 3, "lgrass": 1}, glow=True)
+    b.lathe([(0.0, 0.0), (0.07, 0.0), (0.0, 0.045)], seg=8, loc=(0, 0, 0.395), color="white", glow=True)  # table facet
 
 
 # ============================== ENEMIES ====================================
 @asset("enemies")
 def enemy_grunt(b):
     """Helmeted soldier, ~1.8 m."""
+    cloth = {"olive": 3, "dgrass": 1}
     for s in (-1, 1):
-        b.box((0.15, 0.24, 0.12), (s * 0.11, -0.03, 0.06), color="black")
-        b.box((0.13, 0.14, 0.42), (s * 0.11, 0, 0.33), color={"olive": 3, "dgrass": 1})
-        b.box((0.15, 0.16, 0.4), (s * 0.11, 0, 0.73), color={"olive": 3, "dgrass": 1})
+        # boots with soles, laces and a toe cap
+        b.box((0.15, 0.27, 0.12), (s * 0.11, -0.04, 0.07), color="black")
+        b.box((0.155, 0.3, 0.03), (s * 0.11, -0.04, 0.015), color="gunmetal")
+        b.box((0.13, 0.08, 0.05), (s * 0.11, -0.13, 0.1), color="dbark")
+        b.box((0.1, 0.1, 0.05), (s * 0.11, -0.02, 0.15), color="black")
+        b.box((0.13, 0.14, 0.42), (s * 0.11, 0, 0.33), color=cloth, cuts=1)
+        b.box((0.1, 0.05, 0.1), (s * 0.11, -0.085, 0.45), color="dgrass")  # knee pad
+        b.box((0.15, 0.16, 0.4), (s * 0.11, 0, 0.73), color=cloth, cuts=1)
+        b.box((0.08, 0.04, 0.13), (s * 0.19, -0.02, 0.62), color="olive")  # cargo pocket
     b.box((0.38, 0.22, 0.08), (0, 0, 0.96), color="black")
     b.box((0.06, 0.02, 0.05), (0, -0.115, 0.96), color="brass")
-    b.box((0.42, 0.24, 0.5), (0, 0, 1.24), color="olive")
-    b.box((0.44, 0.27, 0.34), (0, 0, 1.3), color={"dgrass": 3, "gunmetal": 1}, cuts=1)
+    for x in (-0.14, 0.14):
+        b.box((0.07, 0.06, 0.09), (x, -0.13, 0.9), color="dbark")  # belt pouches
+    b.box((0.42, 0.24, 0.5), (0, 0, 1.24), color="olive", cuts=1)
+    b.box((0.44, 0.27, 0.34), (0, 0, 1.3), color={"dgrass": 3, "gunmetal": 1}, cuts=1)  # armour vest
     for x in (-0.12, 0.0, 0.12):
         b.box((0.09, 0.05, 0.1), (x, -0.15, 1.18), color="olive")
+        b.box((0.09, 0.012, 0.025), (x, -0.178, 1.215), color="dgrass")  # pouch flaps
+    b.box((0.1, 0.018, 0.1), (-0.14, -0.14, 1.4), color="steel")  # chest plate bits
+    b.box((0.05, 0.018, 0.03), (0.15, -0.14, 1.42), color="red")  # patch
+    b.box((0.3, 0.22, 0.22), (0, 0.22, 1.28), color="dbark", cuts=1)  # backpack
+    b.box((0.26, 0.04, 0.1), (0, 0.34, 1.3), color="olive")
+    b.box((0.04, 0.04, 0.22), (-0.14, 0.12, 1.28), color="dbark")  # straps
+    b.box((0.04, 0.04, 0.22), (0.14, 0.12, 1.28), color="dbark")
     b.box((0.1, 0.1, 0.08), (0, 0, 1.52), color="flesh")
-    b.box((0.22, 0.24, 0.25), (0, 0, 1.66), color="flesh")
-    b.lathe([(0.16, 0), (0.16, 0.06), (0.13, 0.14), (0, 0.18)], seg=8, loc=(0, 0.01, 1.7), scale=(1, 1.12, 1),
-            color={"olive": 2, "dgrass": 1})
+    b.box((0.22, 0.24, 0.25), (0, 0, 1.66), color={"flesh": 4, "bone": 1}, cuts=1)
+    b.box((0.05, 0.05, 0.05), (0, -0.14, 1.64), color="flesh")  # nose
+    for s in (-1, 1):
+        b.box((0.03, 0.05, 0.07), (s * 0.125, 0.0, 1.66), color="flesh")  # ears
+    b.lathe([(0.17, 0), (0.17, 0.06), (0.14, 0.14), (0.07, 0.185), (0, 0.2)], seg=10, loc=(0, 0.01, 1.7),
+            scale=(1, 1.12, 1), color={"olive": 2, "dgrass": 1})
+    b.lathe([(0.19, 0), (0.19, 0.02)], seg=10, loc=(0, 0.01, 1.7), scale=(1, 1.12, 1), color="dbark")  # rim
+    b.box((0.04, 0.05, 0.06), (0, -0.17, 1.88), color="dbark")  # helmet net / badge
     b.box((0.2, 0.03, 0.055), (0, -0.125, 1.69), color="black")
     b.box((0.16, 0.035, 0.025), (0, -0.13, 1.69), color="red", glow=True)
+    b.box((0.02, 0.03, 0.1), (-0.115, -0.05, 1.6), color="dbark")  # chin strap
+    b.box((0.02, 0.03, 0.1), (0.115, -0.05, 1.6), color="dbark")
     for s in (-1, 1):
         b.box((0.13, 0.15, 0.2), (s * 0.27, 0, 1.42), color="olive")
+        b.box((0.15, 0.17, 0.05), (s * 0.27, 0, 1.5), color="dgrass")  # epaulette
         b.beam((s * 0.27, 0, 1.4), (s * 0.24, -0.02, 1.12), 0.11, color="olive")
+        b.box((0.09, 0.07, 0.07), (s * 0.24, -0.04, 1.2), color="dgrass")  # elbow pad
         b.beam((s * 0.24, -0.02, 1.12), (s * 0.08, -0.3, 1.12), 0.1, color="olive")
-        b.box((0.08, 0.08, 0.08), (s * 0.07, -0.33, 1.12), color="flesh")
+        b.box((0.09, 0.09, 0.09), (s * 0.07, -0.33, 1.12), color="black")  # gloves
     b.box((0.06, 0.6, 0.09), (0.0, -0.4, 1.17), color="gunmetal")
+    b.box((0.05, 0.22, 0.05), (0.0, -0.18, 1.14), color="black")  # stock
     b.box((0.04, 0.08, 0.14), (0.0, -0.3, 1.07), rot=(20, 0, 0), color="black")
+    b.box((0.03, 0.06, 0.12), (0.0, -0.45, 1.06), rot=(-8, 0, 0), color="black")  # magazine
+    b.box((0.02, 0.06, 0.03), (0.0, -0.45, 1.25), color="black")  # sight
     b.cyl(0.012, 0.012, 0.15, seg=6, loc=(0, -0.76, 1.19), rot=FWD, color="black")
+    b.cyl(0.018, 0.018, 0.04, seg=6, loc=(0, -0.83, 1.19), rot=FWD, color="steel")
 
 
 @asset("enemies")
 def enemy_demon(b):
     """Hulking red imp with horns, ~2.2 m."""
     skin = {"red": 4, "roof": 1}
+    dark = {"roof": 2, "red": 1}
     for s in (-1, 1):
         b.beam((s * 0.17, 0.0, 1.0), (s * 0.19, -0.12, 0.6), 0.2, color=skin)
+        b.ico(0.11, 1, loc=(s * 0.19, -0.13, 0.6), color=dark, jit=0.01)  # knee
         b.beam((s * 0.19, -0.12, 0.6), (s * 0.18, 0.06, 0.12), 0.15, color=skin)
         b.box((0.17, 0.24, 0.12), (s * 0.18, -0.02, 0.06), color="black")
+        for k in (-1, 0, 1):  # toe claws
+            b.limb((s * 0.18 + k * 0.05, -0.12, 0.05), (s * 0.18 + k * 0.055, -0.22, 0.02), 0.02, 0.0, 4, "bone")
+        b.limb((s * 0.2, -0.16, 0.5), (s * 0.2, -0.22, 0.56), 0.02, 0.0, 4, "bone")  # shin spurs
     b.box((0.42, 0.3, 0.3), (0, 0.03, 1.08), color=skin)
     b.box((0.62, 0.4, 0.55), (0, 0.04, 1.45), color=skin, cuts=1, jit=0.02)
+    for s in (-1, 1):  # chest and belly muscle
+        b.box((0.28, 0.06, 0.2), (s * 0.15, -0.2, 1.5), rot=(10, 0, 0), color=dark, jit=0.01)
+        for z in (1.2, 1.3):
+            b.box((0.12, 0.04, 0.08), (s * 0.08, -0.17, z), color=dark)
     b.box((0.36, 0.05, 0.3), (0, -0.17, 1.35), color={"flesh": 2, "bone": 1}, cuts=1)
+    b.box((0.02, 0.05, 0.34), (0, -0.2, 1.35), color="roof")
+    for s in (-1, 1):  # glowing cracks in the hide
+        b.slab([(-0.02, 0.1), (0.03, 0.0), (-0.01, -0.1)], 0.01, loc=(s * 0.22, -0.2, 1.55), color="orange", glow=True)
     b.box((0.32, 0.32, 0.3), (0, -0.05, 1.88), color=skin, jit=0.015)
+    b.box((0.4, 0.08, 0.06), (0, -0.07, 1.99), color=dark)  # heavy brow
     b.box((0.26, 0.12, 0.1), (0, -0.16, 1.76), color=skin)
     b.box((0.2, 0.03, 0.04), (0, -0.215, 1.78), color="black")
     for x in (-0.06, -0.02, 0.02, 0.06):
         b.cyl(0.012, 0, 0.04, seg=3, loc=(x, -0.22, 1.785), rot=(180, 0, 0), color="bone")
     for s in (-1, 1):
+        b.limb((s * 0.085, -0.2, 1.805), (s * 0.095, -0.24, 1.9), 0.014, 0.0, 4, "bone")  # tusks
         b.box((0.08, 0.03, 0.04), (s * 0.075, -0.215, 1.92), color="yellow", glow=True)
         b.limb((s * 0.13, -0.05, 2.0), (s * 0.3, 0.05, 2.25), 0.05, 0.0, 5, "bone")
         b.ico(0.17, 1, loc=(s * 0.4, 0.04, 1.62), color=skin, jit=0.02)
+        b.limb((s * 0.42, 0.04, 1.68), (s * 0.5, 0.06, 1.85), 0.03, 0.0, 4, "bone")  # shoulder spikes
         b.beam((s * 0.42, 0.04, 1.55), (s * 0.48, -0.05, 1.15), 0.15, color=skin)
+        b.ico(0.09, 1, loc=(s * 0.48, -0.05, 1.15), color=dark, jit=0.01)
+        b.limb((s * 0.5, -0.02, 1.2), (s * 0.58, 0.05, 1.3), 0.025, 0.0, 4, "bone")  # elbow spikes
         b.beam((s * 0.48, -0.05, 1.15), (s * 0.46, -0.2, 0.82), 0.13, color=skin)
+        b.ico(0.085, 1, loc=(s * 0.46, -0.21, 0.8), color=skin)
         for k in (-1, 0, 1):
             b.limb((s * 0.46 + k * 0.04, -0.22, 0.79), (s * 0.48 + k * 0.05, -0.3, 0.64), 0.018, 0, 4, "bone")
     for z in (1.4, 1.58, 1.74):
         b.limb((0, 0.22, z), (0, 0.38, z + 0.08), 0.05, 0, 4, "bone")
-    b.limb((0, 0.15, 1.0), (0, 0.6, 0.6), 0.07, 0.02, 5, skin)
+    b.limb((0, 0.22, 1.9), (0, 0.32, 2.02), 0.04, 0, 4, "bone")
+    b.box((0.36, 0.1, 0.18), (0, 0.17, 1.12), color="dbark")  # tattered loincloth
+    for x in (-0.14, 0.0, 0.14):
+        b.box((0.1, 0.04, 0.2), (x, -0.13, 0.98), color="dbark", jit=0.01)
+    b.tube([(0, 0.15, 1.0), (0, 0.4, 0.75), (0, 0.62, 0.55), (0, 0.78, 0.5)], [0.08, 0.06, 0.04, 0.025], seg=5, color=skin)
+    b.slab([(0.0, 0.0), (0.1, 0.08), (0.0, 0.2), (-0.1, 0.08)], 0.03, plane="YZ", loc=(0, 0.84, 0.5), rot=(90, 0, 90),
+           color="bone")
 
 
 @asset("enemies")
 def enemy_slime(b):
     v = b.ico(0.6, 2, loc=(0, 0, 0.42), scale=(1, 1, 0.72), color="toxic", jit=0.04, floor=0.02)
     b.paint(v, lambda f: {"lgrass": 1, "toxic": 1} if f.normal.z < 0.2 else {"toxic": 3, "lgrass": 1})
+    # translucent-looking inner organs and glints
+    b.ico(0.26, 1, loc=(0.1, 0.12, 0.38), color={"olive": 2, "grass": 1}, jit=0.02)
+    b.ico(0.12, 1, loc=(0.05, 0.1, 0.4), color="yellow", glow=True)
+    b.ico(0.08, 1, loc=(-0.25, 0.2, 0.3), color="lgrass")
     for s in (-1, 1):
-        b.ico(0.11, 1, loc=(s * 0.18, -0.48, 0.55), color="white")
-        b.box((0.06, 0.04, 0.07), (s * 0.18, -0.58, 0.55), color="black")
-    b.box((0.26, 0.04, 0.06), (0, -0.56, 0.32), rot=(0, 0, 0), color="dgrass")
-    for loc in ((0.5, 0.3, 0.1), (-0.55, 0.0, 0.08), (0.2, 0.55, 0.06)):
+        b.ico(0.12, 1, loc=(s * 0.18, -0.46, 0.56), color="white")
+        b.ico(0.05, 1, loc=(s * 0.18, -0.55, 0.55), scale=(1, 0.6, 1.1), color="black")
+        b.box((0.016, 0.01, 0.016), (s * 0.15, -0.575, 0.585), color="white")
+        b.box((0.16, 0.03, 0.03), (s * 0.18, -0.51, 0.69), rot=(0, 0, s * -12), color="dgrass")  # brows
+    b.box((0.26, 0.04, 0.06), (0, -0.56, 0.32), color="dgrass")
+    for x in (-0.09, 0.0, 0.09):
+        b.box((0.02, 0.03, 0.03), (x, -0.585, 0.335), color="white")
+    for loc in ((0.5, 0.3, 0.1), (-0.55, 0.0, 0.08), (0.2, 0.55, 0.06), (-0.3, -0.5, 0.05)):
         b.ico(0.1, 1, loc=loc, scale=(1, 1, 0.6), color="toxic")
-    b.ico(0.12, 1, loc=(0.05, 0.1, 0.42), color="yellow", glow=True)
+    for loc, r in (((0.3, -0.3, 0.7), 0.05), ((-0.35, 0.1, 0.75), 0.04), ((0.45, 0.1, 0.5), 0.035)):  # bubbles
+        b.ico(r, 1, loc=loc, color="lgrass")
+    for x, y in ((0.38, -0.3), (-0.4, -0.25), (0.0, 0.52)):  # drips down the sides
+        b.tube([(x, y, 0.35), (x * 1.06, y * 1.06, 0.18), (x * 1.08, y * 1.08, 0.04)], [0.05, 0.04, 0.0], seg=4,
+               color="toxic")
+    for ang in (30, 80):  # a glossy highlight
+        b.box((0.1, 0.03, 0.02), (0.1 + ang * 0.003, -0.2, 0.7 - ang * 0.0005), rot=(-60, 0, ang), color="white")
 
 
 @asset("enemies")
@@ -1659,40 +2162,73 @@ def enemy_golem(b):
     def rock(r, loc, scale=(1, 1, 1), subdiv=1):
         v = b.ico(r, subdiv, loc=loc, scale=scale, rot=(b.rng.uniform(0, 90), 0, b.rng.uniform(0, 90)),
                   color="stone", jit=r * 0.12)
-        b.paint(v, mossy)
+        b.paint(v, lambda f: {"olive": 2, "grass": 1} if f.normal.z > 0.55 else stone_color(f))
     rock(0.75, (0, 0.05, 1.6), (1.25, 0.9, 1.0), 2)
     rock(0.45, (0, 0.05, 0.95), (1.1, 0.9, 0.8))
     rock(0.32, (0, -0.12, 2.3), (1.1, 1.1, 0.9))
+    rock(0.3, (0, 0.5, 1.8), (1.2, 0.9, 1.0))  # hunched back
     for s in (-1, 1):
         rock(0.32, (s * 0.25, 0.0, 0.32), (1, 1.2, 1))
+        rock(0.2, (s * 0.25, -0.2, 0.1), (1.2, 1, 0.7))  # toes
         rock(0.45, (s * 0.88, 0.05, 1.95))
+        rock(0.2, (s * 1.0, 0.0, 2.3), (1, 1, 1.4))  # shoulder spike
         rock(0.38, (s * 1.0, -0.05, 1.4))
         rock(0.44, (s * 1.02, -0.12, 0.88))
+        rock(0.2, (s * 1.0, -0.3, 0.6), (1, 1, 0.8))  # knuckles
+        rock(0.2, (s * 1.12, -0.28, 0.55), (1, 1, 0.8))
         b.box((0.09, 0.03, 0.05), (s * 0.1, -0.45, 2.33), color="cyan", glow=True)
+        b.slab([(0, 0.18), (0.05, 0.0), (0, -0.18), (-0.05, 0.0)], 0.04, loc=(s * 0.55, -0.55, 1.15), rot=(0, 0, s * 15),
+               color="cyan", glow=True)
     b.slab([(-0.08, 0.3), (0.06, 0.12), (-0.03, 0.0), (0.08, -0.25), (-0.06, -0.05), (0.02, 0.1)], 0.08,
            loc=(0, -0.62, 1.65), color="cyan", glow=True)
+    for loc in ((0.3, -0.55, 1.4), (-0.35, -0.55, 1.9), (0.1, -0.5, 1.1)):  # crystal shards
+        b.cyl(0.07, 0, 0.3, seg=4, loc=loc, rot=(-70, 0, b.rng.uniform(0, 90)), color="cyan", glow=True)
+    for loc in ((0.5, -0.1, 2.15), (-0.4, 0.2, 2.2), (0.0, 0.1, 2.35)):  # moss tufts / grass
+        for k in range(3):
+            b.limb((loc[0] + k * 0.03, loc[1], loc[2]), (loc[0] + k * 0.05 - 0.04, loc[1], loc[2] + 0.22), 0.03, 0.0, 3, "lgrass")
 
 
 @asset("enemies")
 def enemy_wolf(b):
     """Feral grey wolf, faces -Y."""
-    fur = {"stone": 3, "dstone": 2, "lstone": 1}
-    b.box((0.36, 0.95, 0.38), (0, 0.05, 0.78), color=fur, cuts=1, jit=0.02)
-    b.box((0.44, 0.4, 0.48), (0, -0.35, 0.82), color=fur, jit=0.02)
-    b.box((0.3, 0.34, 0.28), (0, -0.66, 0.98), color=fur)
-    b.box((0.17, 0.26, 0.14), (0, -0.9, 0.92), color={"lstone": 1})
-    b.box((0.07, 0.04, 0.05), (0, -1.03, 0.97), color="black")
-    b.box((0.15, 0.2, 0.04), (0, -0.9, 0.84), color="black")
-    for x in (-0.05, 0.05):
-        b.cyl(0.012, 0, 0.04, seg=3, loc=(x, -0.98, 0.875), rot=(180, 0, 0), color="bone")
+    fur = lambda f: {"stone": 3, "dstone": 2, "lstone": 1} if f.normal.z < 0.5 else {"stone": 2, "lstone": 3, "dstone": 1}
+    belly = {"lstone": 3, "stone": 1}
+    # body: chest, ribs, waist and haunches as overlapping lumps
+    b.ico(0.3, 1, loc=(0, -0.3, 0.84), scale=(1.1, 1.2, 1.05), color=fur, jit=0.025)  # chest
+    b.ico(0.27, 1, loc=(0, 0.08, 0.8), scale=(1.05, 1.5, 0.95), color=fur, jit=0.025)  # ribs
+    b.ico(0.27, 1, loc=(0, 0.45, 0.78), scale=(1.1, 1.15, 1.0), color=fur, jit=0.025)  # haunch
+    b.box((0.3, 0.7, 0.14), (0, 0.0, 0.62), color=belly)
+    for y in (-0.5, -0.38, -0.26, -0.14, 0.0, 0.14):  # spiky back ridge
+        b.cyl(0.05, 0, 0.12, seg=4, loc=(0, y, 1.02 + (0.06 if y < -0.2 else 0.0)), color="dstone")
+    for s in (-1, 1):  # mane ruff
+        for k, z in enumerate((0.98, 0.9, 0.82)):
+            b.cyl(0.055, 0, 0.18, seg=4, loc=(s * 0.12, -0.5 - k * 0.04, z), rot=(0, s * 20, 0), color="lstone")
+    # neck and head
+    b.beam((0, -0.4, 0.9), (0, -0.62, 1.0), 0.3, 0.3, color=fur)
+    b.box((0.3, 0.34, 0.28), (0, -0.7, 1.0), color=fur, jit=0.01)
+    b.box((0.17, 0.3, 0.13), (0, -0.92, 0.94), color="lstone")  # muzzle
+    b.box((0.15, 0.2, 0.04), (0, -0.92, 0.855), color="black")
+    b.box((0.07, 0.04, 0.05), (0, -1.07, 0.97), color="black")  # nose
+    for x in (-0.055, 0.055):
+        b.cyl(0.014, 0, 0.05, seg=3, loc=(x, -1.0, 0.875), rot=(180, 0, 0), color="bone")  # fangs
     for s in (-1, 1):
-        b.cyl(0.06, 0, 0.14, seg=4, loc=(s * 0.1, -0.6, 1.18), rot=(0, s * 15, 0), color="dstone")
-        b.box((0.06, 0.03, 0.035), (s * 0.08, -0.83, 1.04), color="yellow", glow=True)
-        for y, ry in ((-0.38, -1), (0.38, 1)):
-            b.limb((s * 0.15, y, 0.65), (s * 0.16, y + 0.06 * ry, 0.33), 0.07, 0.055, 5, fur)
-            b.limb((s * 0.16, y + 0.06 * ry, 0.33), (s * 0.16, y - 0.02, 0.05), 0.05, 0.045, 5, fur)
-            b.box((0.1, 0.14, 0.06), (s * 0.16, y - 0.06, 0.03), color="dstone")
-    b.limb((0, 0.5, 0.85), (0, 0.95, 0.55), 0.08, 0.03, 5, fur)
+        b.cyl(0.07, 0, 0.18, seg=4, loc=(s * 0.11, -0.62, 1.22), rot=(0, s * 14, 0), color="dstone")  # ears
+        b.cyl(0.04, 0, 0.12, seg=4, loc=(s * 0.11, -0.625, 1.2), rot=(0, s * 14, 0), color="flesh")
+        b.box((0.06, 0.04, 0.035), (s * 0.085, -0.86, 1.04), color="yellow", glow=True)
+        b.box((0.07, 0.03, 0.02), (s * 0.085, -0.86, 1.075), rot=(0, 0, s * -15), color="black")  # angry brow
+        # legs: shoulder, forearm, paw (front); thigh, hock, paw (back, bent)
+        b.limb((s * 0.15, -0.38, 0.72), (s * 0.15, -0.4, 0.34), 0.085, 0.055, 6, fur)
+        b.limb((s * 0.15, -0.4, 0.34), (s * 0.15, -0.44, 0.05), 0.05, 0.045, 6, fur)
+        b.box((0.1, 0.16, 0.06), (s * 0.15, -0.5, 0.03), color="dstone")
+        for k in (-1, 0, 1):
+            b.cyl(0.01, 0, 0.04, seg=3, loc=(s * 0.15 + k * 0.03, -0.585, 0.025), rot=(90, 0, 0), color="bone")
+        b.limb((s * 0.15, 0.45, 0.78), (s * 0.17, 0.52, 0.42), 0.11, 0.07, 6, fur)
+        b.limb((s * 0.17, 0.52, 0.42), (s * 0.15, 0.4, 0.14), 0.06, 0.045, 6, fur)
+        b.limb((s * 0.15, 0.4, 0.14), (s * 0.15, 0.36, 0.04), 0.045, 0.04, 5, fur)
+        b.box((0.1, 0.16, 0.06), (s * 0.15, 0.3, 0.03), color="dstone")
+    b.tube([(0, 0.62, 0.86), (0, 0.85, 0.82), (0, 1.0, 0.62), (0, 1.06, 0.4)], [0.07, 0.085, 0.07, 0.0], seg=5,
+           color=fur)
+    b.cyl(0.04, 0, 0.14, seg=4, loc=(0, 0.95, 0.76), color="lstone")
 
 
 @asset("enemies")
@@ -1896,15 +2432,40 @@ def enemy_shadow_cat(b):
 
 @asset("enemies")
 def enemy_turret(b):
-    b.lathe([(0.5, 0), (0.45, 0.18), (0.28, 0.28), (0.25, 0.62)], seg=8, color="gunmetal")
-    b.cyl(0.46, 0.46, 0.06, seg=8, loc=(0, 0, 0.12), color="yellow")
+    b.lathe([(0.5, 0), (0.5, 0.06), (0.45, 0.18), (0.28, 0.28), (0.25, 0.62)], seg=10, color={"gunmetal": 3, "black": 1})
+    b.cyl(0.46, 0.46, 0.06, seg=10, loc=(0, 0, 0.12), color=lambda f: "yellow" if f.index % 2 else "black")
+    for k in range(8):  # anchor bolts
+        a = math.radians(45 * k)
+        b.cyl(0.03, 0.03, 0.04, seg=6, loc=(0.42 * math.cos(a), 0.42 * math.sin(a), 0.2), color="steel")
+    b.cyl(0.3, 0.3, 0.05, seg=10, loc=(0, 0, 0.64), color="steel")  # turret ring
+    for a in (60, 180, 300):  # hydraulic struts
+        r = math.radians(a)
+        b.cyl(0.025, 0.025, 0.3, seg=5, loc=(0.2 * math.cos(r), 0.2 * math.sin(r), 0.45), color="chrome")
     with b.at(loc=(0, 0, 0.82)):
         b.box((0.55, 0.6, 0.36), color={"steel": 2, "gunmetal": 1}, cuts=1)
+        b.box((0.58, 0.5, 0.06), (0, 0.0, 0.2), color="gunmetal")  # armoured lid
+        for x in (-0.2, 0.2):
+            b.box((0.02, 0.5, 0.02), (x, 0.0, 0.235), color="black")
         b.box((0.3, 0.05, 0.1), (0, -0.31, 0.08), color="red", glow=True)
+        b.box((0.34, 0.03, 0.14), (0, -0.305, 0.08), color="black")
+        for y in (0.0, 0.1, 0.2):  # side vents
+            for s in (-1, 1):
+                b.box((0.01, 0.05, 0.16), (s * 0.28, y, 0.0), color="black")
+        for s in (-1, 1):  # armour plates
+            b.box((0.04, 0.4, 0.26), (s * 0.3, -0.02, 0.0), color="steel")
         for x in (-0.13, 0.13):
-            b.cyl(0.045, 0.045, 0.55, seg=6, loc=(x, -0.5, -0.06), rot=(90, 0, 0), color="black")
-            b.cyl(0.06, 0.06, 0.08, seg=6, loc=(x, -0.76, -0.06), rot=(90, 0, 0), color="gunmetal")
+            b.cyl(0.045, 0.045, 0.55, seg=8, loc=(x, -0.5, -0.06), rot=(90, 0, 0), color="black")
+            b.cyl(0.07, 0.07, 0.3, seg=8, loc=(x, -0.42, -0.06), rot=(90, 0, 0), color="gunmetal")  # barrel shroud
+            for y in (-0.36, -0.44, -0.52):
+                b.box((0.145, 0.015, 0.012), (x, y, 0.005), color="black")
+            b.cyl(0.06, 0.06, 0.08, seg=8, loc=(x, -0.76, -0.06), rot=(90, 0, 0), color="gunmetal")
+            b.cyl(0.032, 0.032, 0.03, seg=6, loc=(x, -0.81, -0.06), rot=(90, 0, 0), color="black")
+        b.box((0.08, 0.22, 0.14), (0.0, 0.26, -0.14), color="dbark")  # ammo feed
         b.box((0.04, 0.04, 0.25), (0.2, 0.2, 0.3), color="gunmetal")
+        b.cyl(0.1, 0.0, 0.08, seg=8, loc=(0.2, 0.2, 0.46), color="steel")  # little sensor dish
+        b.cyl(0.02, 0.02, 0.02, seg=6, loc=(0.2, 0.2, 0.43), color="red", glow=True)
+        b.box((0.08, 0.08, 0.06), (-0.18, -0.2, 0.22), color="gunmetal")  # camera
+        b.cyl(0.026, 0.026, 0.03, seg=6, loc=(-0.18, -0.25, 0.22), rot=(90, 0, 0), color="cyan", glow=True)
 
 
 # ============================== VIEWMODEL ==================================
@@ -5201,7 +5762,8 @@ def export_glb(obj, path):
         obj.parent.select_set(True)  # the rig of a skinned model
     bpy.context.view_layer.objects.active = obj
     bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", use_selection=True,
-                              export_apply=True, export_yup=True)
+                              export_apply=True, export_yup=True, export_vertex_color="ACTIVE",
+                              export_active_vertex_color_when_no_material=True)
 
 
 def generate():
@@ -5216,6 +5778,7 @@ def generate():
             continue
         clear_objects()
         b = Builder(seed=1000 + i)
+        b.category = cat
         fn(b)
         variant = None
         if name in PALETTE_VARIANTS:
@@ -5249,6 +5812,8 @@ def render_previews(results):
     sh = scene.display.shading
     sh.light, sh.color_type = "STUDIO", "TEXTURE"
     sh.show_shadows = False
+    scene.view_settings.view_transform = "Standard"
+    scene.view_settings.exposure = 0.75  # the baked vertex shading darkens things a little
     scene.render.resolution_x = scene.render.resolution_y = 256
     scene.render.film_transparent = False
     if scene.world is None:

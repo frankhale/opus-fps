@@ -4,6 +4,8 @@
 //    surfaces (windows on walls, trim, decals) z-fight and flicker
 //  * affine texture mapping: UVs interpolate in screen space, like the PS1's GTE
 //  * nearest-neighbour palette sampling, Gouraud (per-vertex) lighting, no specular
+//  * baked vertex colors (ambient occlusion, ground contact shade, per-face variation, from
+//    tools/generate_assets.py) multiply the palette color, like a PS1 game's baked lighting
 shader_type spatial;
 render_mode vertex_lighting, diffuse_lambert, specular_disabled, cull_back;
 
@@ -22,6 +24,8 @@ uniform float emission_strength = 0.0;
 uniform vec3 emission_tint = vec3(1.0);
 // Multiplies the palette color; below 1 darkens a surface (e.g. the ground).
 uniform float albedo_scale = 1.0;
+// How much of the baked vertex shading shows: 0 = none, 1 = as baked.
+uniform float baked_shading : hint_range(0.0, 1.0) = 1.0;
 // Most the per-pixel depth correction may move a pixel, as a fraction of its distance
 // (plus 3 cm). Enough to settle coplanar decals; small enough that it can't open cracks.
 uniform float depth_fix_slack = 0.01;
@@ -59,7 +63,7 @@ void fragment() {
 		uv = clamp(UV + offset * affine_strength, (cell + 0.1) / swatch_grid, (cell + 0.9) / swatch_grid);
 	}
 	vec3 c = texture(palette, uv).rgb * albedo_scale;
-	ALBEDO = c;
+	ALBEDO = c * mix(vec3(1.0), COLOR.rgb, baked_shading);
 	ROUGHNESS = 1.0;
 	METALLIC = 0.0;
 	EMISSION = c * emission_tint * emission_strength;
