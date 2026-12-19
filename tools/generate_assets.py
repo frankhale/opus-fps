@@ -200,6 +200,10 @@ BEVEL_FRAC = 0.2         # ... or this fraction of the box's thinnest side
 SMOOTH_ANGLE = math.radians(42)
 
 
+# Models whose segment counts are already chosen by hand and shouldn't be multiplied.
+DETAIL_BY_ASSET = {"enemy_grunt": 1.0, "enemy_demon": 1.0}
+
+
 def fine(seg, r=1.0, cap=32):
     """Segment count after DETAIL; tiny parts (radius r in m) stay coarse, they can't show it."""
     if r < 0.03:
@@ -1743,112 +1747,210 @@ def pickup_gem(b):
 # ============================== ENEMIES ====================================
 @asset("enemies")
 def enemy_grunt(b):
-    """Helmeted soldier, ~1.8 m."""
-    cloth = {"olive": 3, "dgrass": 1}
+    """Helmeted soldier in a plate carrier and face mask, ~1.85 m, rifle at the ready."""
+    cloth = {"olive": 4, "dgrass": 1}
+    pad = "dgrass"
+    # --- legs: tapered thighs and shins, knee pads, laced boots
     for s in (-1, 1):
-        # boots with soles, laces and a toe cap
-        b.box((0.15, 0.27, 0.12), (s * 0.11, -0.04, 0.07), color="black")
-        b.box((0.155, 0.3, 0.03), (s * 0.11, -0.04, 0.015), color="gunmetal")
-        b.box((0.13, 0.08, 0.05), (s * 0.11, -0.13, 0.1), color="dbark")
-        b.box((0.1, 0.1, 0.05), (s * 0.11, -0.02, 0.15), color="black")
-        b.box((0.13, 0.14, 0.42), (s * 0.11, 0, 0.33), color=cloth, cuts=1)
-        b.box((0.1, 0.05, 0.1), (s * 0.11, -0.085, 0.45), color="dgrass")  # knee pad
-        b.box((0.15, 0.16, 0.4), (s * 0.11, 0, 0.73), color=cloth, cuts=1)
-        b.box((0.08, 0.04, 0.13), (s * 0.19, -0.02, 0.62), color="olive")  # cargo pocket
-    b.box((0.38, 0.22, 0.08), (0, 0, 0.96), color="black")
-    b.box((0.06, 0.02, 0.05), (0, -0.115, 0.96), color="brass")
-    for x in (-0.14, 0.14):
-        b.box((0.07, 0.06, 0.09), (x, -0.13, 0.9), color="dbark")  # belt pouches
-    b.box((0.42, 0.24, 0.5), (0, 0, 1.24), color="olive", cuts=1)
-    b.box((0.44, 0.27, 0.34), (0, 0, 1.3), color={"dgrass": 3, "gunmetal": 1}, cuts=1)  # armour vest
-    for x in (-0.12, 0.0, 0.12):
-        b.box((0.09, 0.05, 0.1), (x, -0.15, 1.18), color="olive")
-        b.box((0.09, 0.012, 0.025), (x, -0.178, 1.215), color="dgrass")  # pouch flaps
-    b.box((0.1, 0.018, 0.1), (-0.14, -0.14, 1.4), color="steel")  # chest plate bits
-    b.box((0.05, 0.018, 0.03), (0.15, -0.14, 1.42), color="red")  # patch
-    b.box((0.3, 0.22, 0.22), (0, 0.22, 1.28), color="dbark", cuts=1)  # backpack
-    b.box((0.26, 0.04, 0.1), (0, 0.34, 1.3), color="olive")
-    b.box((0.04, 0.04, 0.22), (-0.14, 0.12, 1.28), color="dbark")  # straps
-    b.box((0.04, 0.04, 0.22), (0.14, 0.12, 1.28), color="dbark")
-    b.box((0.1, 0.1, 0.08), (0, 0, 1.52), color="flesh")
-    b.box((0.22, 0.24, 0.25), (0, 0, 1.66), color={"flesh": 4, "bone": 1}, cuts=1)
-    b.box((0.05, 0.05, 0.05), (0, -0.14, 1.64), color="flesh")  # nose
+        hip, knee, ank = (s * 0.1, 0.0, 0.93), (s * 0.105, -0.05, 0.5), (s * 0.1, 0.03, 0.13)
+        b.limb(hip, knee, 0.102, 0.072, 8, cloth)
+        b.sphere(0.104, 10, 7, loc=hip, color=cloth)
+        b.sphere(0.074, 8, 6, loc=knee, color=cloth)
+        b.limb(knee, ank, 0.07, 0.055, 8, cloth)
+        b.sphere(0.085, 10, 7, loc=(s * 0.105, -0.105, 0.5), scale=(1.0, 0.55, 1.15), color=pad)  # knee pad
+        b.box((0.11, 0.03, 0.03), (s * 0.105, -0.118, 0.585), color="black")  # pad strap
+        b.box((0.07, 0.1, 0.13), (s * 0.19, -0.01, 0.7), color="olive", jit=0.004)  # cargo pocket
+        b.box((0.075, 0.105, 0.025), (s * 0.19, -0.01, 0.775), color="dgrass")  # pocket flap
+        b.cyl(0.07, 0.066, 0.2, seg=8, loc=(s * 0.1, 0.03, 0.2), color="black")  # boot shaft
+        b.cyl(0.074, 0.074, 0.03, seg=8, loc=(s * 0.1, 0.03, 0.3), color="gunmetal")  # boot cuff
+        b.sphere(0.07, 10, 7, loc=(s * 0.1, -0.06, 0.06), scale=(1.0, 1.9, 0.78), color="black")  # foot
+        b.sphere(0.052, 8, 6, loc=(s * 0.1, -0.15, 0.055), scale=(1.05, 1.0, 0.8), color="dbark")  # toe cap
+        b.box((0.14, 0.31, 0.025), (s * 0.1, -0.055, 0.0125), color="gunmetal")  # sole
+        b.box((0.13, 0.07, 0.035), (s * 0.1, 0.09, 0.0175), color="gunmetal")  # heel
+        for z in (0.12, 0.17, 0.22):
+            b.box((0.1, 0.02, 0.014), (s * 0.1, -0.03, z), color="steel")  # lace rungs
+    # --- belt, hips, holster
+    b.sphere(0.19, 12, 8, loc=(0, 0.01, 0.99), scale=(1.0, 0.68, 0.6), color=cloth)
+    b.cyl(0.18, 0.18, 0.075, seg=14, loc=(0, 0.01, 1.0), scale=(1.0, 0.68, 1.0), color="black")
+    b.box((0.07, 0.025, 0.055), (0, -0.125, 1.0), color="brass")
+    for x in (-0.12, 0.12):
+        b.box((0.07, 0.06, 0.085), (x, -0.115, 0.99), color="dbark")  # belt pouches
+    b.box((0.06, 0.1, 0.19), (0.22, -0.02, 0.8), color="black")  # holster on the right thigh
+    b.box((0.04, 0.07, 0.07), (0.22, 0.01, 0.92), color="gunmetal")
+    # --- torso: waist, chest, plate carrier
+    b.limb((0, 0.01, 1.0), (0, 0.0, 1.22), 0.17, 0.2, 10, "olive")
+    b.sphere(0.215, 14, 10, loc=(0, 0.0, 1.36), scale=(1.0, 0.68, 1.12), color="olive")
+    b.sphere(0.235, 14, 10, loc=(0, -0.012, 1.37), scale=(1.0, 0.7, 1.0), color={"dgrass": 3, "gunmetal": 1})  # vest
+    b.box((0.2, 0.04, 0.17), (0, -0.155, 1.45), color="stone")  # front plate
+    b.box((0.15, 0.012, 0.03), (0, -0.178, 1.51), color="gunmetal")
+    for x in (-0.1, 0.0, 0.1):
+        b.box((0.085, 0.055, 0.11), (x, -0.155, 1.19), color="olive")  # magazine pouches
+        b.box((0.085, 0.014, 0.03), (x, -0.185, 1.235), color="dgrass")
+        b.box((0.04, 0.03, 0.05), (x, -0.172, 1.18), color="black")  # mag tops
+    b.cyl(0.026, 0.026, 0.085, seg=6, loc=(-0.17, -0.13, 1.34), color="olive")  # grenades on the vest
+    b.cyl(0.026, 0.026, 0.085, seg=6, loc=(-0.17, -0.13, 1.25), color="olive")
+    b.box((0.06, 0.02, 0.04), (0.14, -0.185, 1.52), color="red")  # patch
+    b.box((0.09, 0.04, 0.06), (-0.12, -0.17, 1.55), color="gunmetal")  # radio clip
     for s in (-1, 1):
-        b.box((0.03, 0.05, 0.07), (s * 0.125, 0.0, 1.66), color="flesh")  # ears
-    b.lathe([(0.17, 0), (0.17, 0.06), (0.14, 0.14), (0.07, 0.185), (0, 0.2)], seg=10, loc=(0, 0.01, 1.7),
-            scale=(1, 1.12, 1), color={"olive": 2, "dgrass": 1})
-    b.lathe([(0.19, 0), (0.19, 0.02)], seg=10, loc=(0, 0.01, 1.7), scale=(1, 1.12, 1), color="dbark")  # rim
-    b.box((0.04, 0.05, 0.06), (0, -0.17, 1.88), color="dbark")  # helmet net / badge
-    b.box((0.2, 0.03, 0.055), (0, -0.125, 1.69), color="black")
-    b.box((0.16, 0.035, 0.025), (0, -0.13, 1.69), color="red", glow=True)
-    b.box((0.02, 0.03, 0.1), (-0.115, -0.05, 1.6), color="dbark")  # chin strap
-    b.box((0.02, 0.03, 0.1), (0.115, -0.05, 1.6), color="dbark")
+        b.box((0.07, 0.19, 0.04), (s * 0.12, -0.0, 1.575), rot=(0, 0, s * 8), color="dgrass")  # shoulder straps
+    # --- backpack with bedroll and antenna
+    b.box((0.3, 0.17, 0.36), (0, 0.19, 1.34), color="dbark", cuts=0)
+    b.box((0.26, 0.05, 0.2), (0, 0.285, 1.32), color="olive")
+    b.cyl(0.07, 0.07, 0.34, seg=10, loc=(0, 0.2, 1.56), rot=(0, 90, 0), color="lgrass")  # bedroll
+    for x in (-0.12, 0.12):
+        b.box((0.025, 0.03, 0.08), (x, 0.2, 1.56), color="dbark")
+        b.box((0.07, 0.07, 0.14), (x * 1.5, 0.19, 1.28), color="olive")  # side pouches
+    b.limb((0.12, 0.26, 1.5), (0.15, 0.29, 1.9), 0.011, 0.005, 5, "black")  # antenna
+    # --- neck and head
+    b.limb((0, 0, 1.55), (0, -0.01, 1.62), 0.055, 0.05, 8, "flesh")
+    b.cyl(0.07, 0.075, 0.07, seg=10, loc=(0, 0, 1.57), color="olive")  # neck gaiter
+    b.sphere(0.105, 14, 10, loc=(0, 0.0, 1.69), scale=(0.95, 1.08, 1.12), color="flesh")
+    b.sphere(0.082, 12, 8, loc=(0, -0.045, 1.635), scale=(1.0, 0.95, 0.85), color="flesh")  # jaw
     for s in (-1, 1):
-        b.box((0.13, 0.15, 0.2), (s * 0.27, 0, 1.42), color="olive")
-        b.box((0.15, 0.17, 0.05), (s * 0.27, 0, 1.5), color="dgrass")  # epaulette
-        b.beam((s * 0.27, 0, 1.4), (s * 0.24, -0.02, 1.12), 0.11, color="olive")
-        b.box((0.09, 0.07, 0.07), (s * 0.24, -0.04, 1.2), color="dgrass")  # elbow pad
-        b.beam((s * 0.24, -0.02, 1.12), (s * 0.08, -0.3, 1.12), 0.1, color="olive")
-        b.box((0.09, 0.09, 0.09), (s * 0.07, -0.33, 1.12), color="black")  # gloves
-    b.box((0.06, 0.6, 0.09), (0.0, -0.4, 1.17), color="gunmetal")
-    b.box((0.05, 0.22, 0.05), (0.0, -0.18, 1.14), color="black")  # stock
-    b.box((0.04, 0.08, 0.14), (0.0, -0.3, 1.07), rot=(20, 0, 0), color="black")
-    b.box((0.03, 0.06, 0.12), (0.0, -0.45, 1.06), rot=(-8, 0, 0), color="black")  # magazine
-    b.box((0.02, 0.06, 0.03), (0.0, -0.45, 1.25), color="black")  # sight
-    b.cyl(0.012, 0.012, 0.15, seg=6, loc=(0, -0.76, 1.19), rot=FWD, color="black")
-    b.cyl(0.018, 0.018, 0.04, seg=6, loc=(0, -0.83, 1.19), rot=FWD, color="steel")
+        b.sphere(0.03, 8, 6, loc=(s * 0.108, 0.01, 1.68), scale=(0.45, 0.8, 1.0), color="flesh")  # ears
+    # tactical visor with a red lens, and a respirator
+    b.sphere(0.112, 14, 8, loc=(0, -0.01, 1.7), scale=(1.0, 1.02, 0.28), color="black")
+    b.box((0.17, 0.02, 0.032), (0, -0.115, 1.7), color="red", glow=True)
+    b.box((0.2, 0.012, 0.012), (0, -0.115, 1.72), color="gunmetal")
+    b.sphere(0.075, 12, 8, loc=(0, -0.06, 1.628), scale=(1.1, 0.9, 0.8), color="gunmetal")  # mask
+    for s in (-1, 1):
+        b.cyl(0.027, 0.027, 0.04, seg=8, loc=(s * 0.06, -0.12, 1.62), rot=FWD, color="steel")  # filters
+        b.cyl(0.02, 0.02, 0.02, seg=8, loc=(s * 0.06, -0.145, 1.62), rot=FWD, color="black")
+    b.box((0.045, 0.03, 0.04), (0, -0.125, 1.65), color="black")
+    # --- helmet: dome, rim, rails, NVG mount, cover net and strap
+    b.lathe([(0.145, 0), (0.15, 0.04), (0.14, 0.1), (0.1, 0.155), (0.045, 0.185), (0, 0.195)], seg=14,
+            loc=(0, 0.008, 1.7), scale=(1.0, 1.12, 1.0), color={"olive": 3, "dgrass": 1})
+    b.lathe([(0.158, 0), (0.158, 0.028), (0.146, 0.034)], seg=14, loc=(0, 0.008, 1.7), scale=(1.0, 1.15, 1.0), color="dbark")
+    b.box((0.06, 0.04, 0.04), (0, -0.16, 1.84), color="gunmetal")  # NVG mount
+    for s in (-1, 1):
+        b.box((0.02, 0.1, 0.03), (s * 0.15, 0.0, 1.74), color="gunmetal")  # side rails
+        b.limb((s * 0.115, -0.04, 1.69), (s * 0.085, -0.06, 1.6), 0.011, 0.011, 5, "dbark")  # chin strap
+    b.box((0.12, 0.07, 0.07), (0, 0.17, 1.74), color="dbark")  # counterweight pouch
+    for k in range(4):
+        b.box((0.012, 0.012, 0.012), (-0.06 + k * 0.04, -0.06 - (k % 2) * 0.02, 1.9 - (k % 2) * 0.006), color="lgrass")
+    # --- arms: rounded sleeves, pads, gloved hands on the rifle
+    shoulder = {1: (0.275, 0.0, 1.5), -1: (-0.275, 0.0, 1.5)}
+    elbow = {1: (0.31, -0.04, 1.25), -1: (-0.27, -0.15, 1.26)}
+    hand = {1: (0.03, -0.2, 1.1), -1: (0.0, -0.43, 1.145)}
+    for s in (-1, 1):
+        sh, el, hd = shoulder[s], elbow[s], hand[s]
+        b.sphere(0.085, 10, 8, loc=sh, color="olive")
+        b.sphere(0.095, 12, 8, loc=(sh[0] + s * 0.02, sh[1], sh[2] + 0.03), scale=(1.0, 1.0, 0.7), color=pad)  # epaulette
+        b.limb(sh, el, 0.075, 0.06, 8, "olive")
+        b.sphere(0.055, 8, 6, loc=el, color="olive")
+        b.sphere(0.06, 10, 7, loc=(el[0] + s * 0.01, el[1] + 0.02, el[2] - 0.01), scale=(0.8, 0.9, 1.0), color=pad)  # elbow pad
+        b.limb(el, hd, 0.06, 0.046, 8, "olive")
+        b.cyl(0.046, 0.046, 0.05, seg=8, loc=(el[0] * 0.2 + hd[0] * 0.8, el[1] * 0.2 + hd[1] * 0.8, el[2] * 0.2 + hd[2] * 0.8),
+              rot=(0, 0, 0), color="black")
+        b.sphere(0.047, 10, 8, loc=hd, scale=(1.0, 1.15, 0.9), color="black")  # glove
+        b.box((0.05, 0.03, 0.025), (hd[0], hd[1] - 0.045, hd[2] - 0.005), color="black")
+    # --- rifle: receiver, stock, handguard, optic, magazine, suppressor, sling
+    b.box((0.055, 0.34, 0.085), (0.0, -0.27, 1.16), color="gunmetal")
+    b.box((0.05, 0.2, 0.06), (0.0, -0.06, 1.1), color="black")  # stock
+    b.box((0.05, 0.04, 0.13), (0.0, 0.05, 1.1), color="black")  # buttpad
+    b.box((0.045, 0.3, 0.06), (0.0, -0.58, 1.15), color="steel")  # handguard
+    b.cyl(0.012, 0.012, 0.18, seg=8, loc=(0, -0.76, 1.15), rot=FWD, color="black")  # barrel
+    b.cyl(0.021, 0.021, 0.16, seg=10, loc=(0, -0.9, 1.15), rot=FWD, color="gunmetal")  # suppressor
+    b.box((0.04, 0.075, 0.13), (0.0, -0.22, 1.07), rot=(18, 0, 0), color="black")  # pistol grip
+    b.box((0.04, 0.07, 0.15), (0.0, -0.4, 1.05), rot=(-12, 0, 0), color="black")  # magazine
+    b.box((0.03, 0.2, 0.025), (0.0, -0.27, 1.222), color="gunmetal")  # top rail
+    b.cyl(0.026, 0.026, 0.11, seg=10, loc=(0, -0.3, 1.27), rot=FWD, color="black")  # optic
+    b.cyl(0.02, 0.02, 0.005, seg=10, loc=(0, -0.357, 1.27), rot=FWD, color="cyan", glow=True)
+    b.limb((0.03, 0.04, 1.2), (0.12, -0.08, 1.4), 0.011, 0.011, 4, "dbark")  # sling
+    b.limb((0.12, -0.08, 1.4), (0.18, -0.12, 1.55), 0.011, 0.011, 4, "dbark")
 
 
 @asset("enemies")
 def enemy_demon(b):
-    """Hulking red imp with horns, ~2.2 m."""
-    skin = {"red": 4, "roof": 1}
-    dark = {"roof": 2, "red": 1}
+    """Hulking horned brute on hooved, digitigrade legs, ~2.3 m, with glowing cracks."""
+    skin = {"red": 5, "roof": 1}
+    dark = {"roof": 3, "red": 1}
     for s in (-1, 1):
-        b.beam((s * 0.17, 0.0, 1.0), (s * 0.19, -0.12, 0.6), 0.2, color=skin)
-        b.ico(0.11, 1, loc=(s * 0.19, -0.13, 0.6), color=dark, jit=0.01)  # knee
-        b.beam((s * 0.19, -0.12, 0.6), (s * 0.18, 0.06, 0.12), 0.15, color=skin)
-        b.box((0.17, 0.24, 0.12), (s * 0.18, -0.02, 0.06), color="black")
-        for k in (-1, 0, 1):  # toe claws
-            b.limb((s * 0.18 + k * 0.05, -0.12, 0.05), (s * 0.18 + k * 0.055, -0.22, 0.02), 0.02, 0.0, 4, "bone")
-        b.limb((s * 0.2, -0.16, 0.5), (s * 0.2, -0.22, 0.56), 0.02, 0.0, 4, "bone")  # shin spurs
-    b.box((0.42, 0.3, 0.3), (0, 0.03, 1.08), color=skin)
-    b.box((0.62, 0.4, 0.55), (0, 0.04, 1.45), color=skin, cuts=1, jit=0.02)
-    for s in (-1, 1):  # chest and belly muscle
-        b.box((0.28, 0.06, 0.2), (s * 0.15, -0.2, 1.5), rot=(10, 0, 0), color=dark, jit=0.01)
-        for z in (1.2, 1.3):
-            b.box((0.12, 0.04, 0.08), (s * 0.08, -0.17, z), color=dark)
-    b.box((0.36, 0.05, 0.3), (0, -0.17, 1.35), color={"flesh": 2, "bone": 1}, cuts=1)
-    b.box((0.02, 0.05, 0.34), (0, -0.2, 1.35), color="roof")
-    for s in (-1, 1):  # glowing cracks in the hide
-        b.slab([(-0.02, 0.1), (0.03, 0.0), (-0.01, -0.1)], 0.01, loc=(s * 0.22, -0.2, 1.55), color="orange", glow=True)
-    b.box((0.32, 0.32, 0.3), (0, -0.05, 1.88), color=skin, jit=0.015)
-    b.box((0.4, 0.08, 0.06), (0, -0.07, 1.99), color=dark)  # heavy brow
-    b.box((0.26, 0.12, 0.1), (0, -0.16, 1.76), color=skin)
-    b.box((0.2, 0.03, 0.04), (0, -0.215, 1.78), color="black")
-    for x in (-0.06, -0.02, 0.02, 0.06):
-        b.cyl(0.012, 0, 0.04, seg=3, loc=(x, -0.22, 1.785), rot=(180, 0, 0), color="bone")
+        # digitigrade leg: thigh forward-down, shin back-down to the hock, then the foot
+        hip, knee, hock, ball = (s * 0.2, 0.08, 1.08), (s * 0.24, -0.16, 0.68), (s * 0.21, 0.1, 0.42), (s * 0.21, -0.14, 0.07)
+        b.limb(hip, knee, 0.19, 0.14, 10, skin)
+        b.sphere(0.17, 12, 9, loc=hip, color=skin, jit=0.008)
+        b.sphere(0.14, 10, 8, loc=knee, color=dark, jit=0.01)
+        b.limb(knee, hock, 0.13, 0.085, 10, skin)
+        b.sphere(0.075, 10, 8, loc=hock, color=skin)
+        b.limb((s * 0.21, 0.1, 0.55), (s * 0.21, 0.19, 0.5), 0.03, 0.0, 5, "bone")  # hock spur
+        b.limb(hock, ball, 0.062, 0.055, 8, skin)
+        b.sphere(0.085, 10, 8, loc=(ball[0], ball[1], ball[2] + 0.02), scale=(1.2, 1.5, 0.7), color="black")  # foot pad
+        for k in (-1, 0, 1):  # cloven toes ending in claws
+            tx = s * 0.21 + k * 0.065
+            b.limb((tx, -0.12, 0.065), (tx + k * 0.012, -0.24, 0.035), 0.04, 0.03, 6, "black")
+            b.limb((tx + k * 0.012, -0.24, 0.04), (tx + k * 0.016, -0.32, 0.015), 0.028, 0.0, 5, "bone")
+    # pelvis, belly, hunched chest and shoulders
+    b.sphere(0.3, 14, 10, loc=(0, 0.06, 1.1), scale=(1.0, 0.8, 0.62), color=skin, jit=0.01)
+    b.sphere(0.3, 14, 10, loc=(0, 0.0, 1.32), scale=(0.98, 0.78, 0.9), color=skin, jit=0.012)
+    for z in (1.2, 1.32, 1.44):  # ab ridges
+        for s in (-1, 1):
+            b.sphere(0.07, 8, 6, loc=(s * 0.075, -0.215, z), scale=(1.15, 0.5, 0.75), color=dark)
+    b.sphere(0.42, 16, 12, loc=(0, -0.03, 1.66), scale=(1.12, 0.7, 0.8), color=skin, jit=0.012)
     for s in (-1, 1):
-        b.limb((s * 0.085, -0.2, 1.805), (s * 0.095, -0.24, 1.9), 0.014, 0.0, 4, "bone")  # tusks
-        b.box((0.08, 0.03, 0.04), (s * 0.075, -0.215, 1.92), color="yellow", glow=True)
-        b.limb((s * 0.13, -0.05, 2.0), (s * 0.3, 0.05, 2.25), 0.05, 0.0, 5, "bone")
-        b.ico(0.17, 1, loc=(s * 0.4, 0.04, 1.62), color=skin, jit=0.02)
-        b.limb((s * 0.42, 0.04, 1.68), (s * 0.5, 0.06, 1.85), 0.03, 0.0, 4, "bone")  # shoulder spikes
-        b.beam((s * 0.42, 0.04, 1.55), (s * 0.48, -0.05, 1.15), 0.15, color=skin)
-        b.ico(0.09, 1, loc=(s * 0.48, -0.05, 1.15), color=dark, jit=0.01)
-        b.limb((s * 0.5, -0.02, 1.2), (s * 0.58, 0.05, 1.3), 0.025, 0.0, 4, "bone")  # elbow spikes
-        b.beam((s * 0.48, -0.05, 1.15), (s * 0.46, -0.2, 0.82), 0.13, color=skin)
-        b.ico(0.085, 1, loc=(s * 0.46, -0.21, 0.8), color=skin)
-        for k in (-1, 0, 1):
-            b.limb((s * 0.46 + k * 0.04, -0.22, 0.79), (s * 0.48 + k * 0.05, -0.3, 0.64), 0.018, 0, 4, "bone")
-    for z in (1.4, 1.58, 1.74):
-        b.limb((0, 0.22, z), (0, 0.38, z + 0.08), 0.05, 0, 4, "bone")
-    b.limb((0, 0.22, 1.9), (0, 0.32, 2.02), 0.04, 0, 4, "bone")
-    b.box((0.36, 0.1, 0.18), (0, 0.17, 1.12), color="dbark")  # tattered loincloth
-    for x in (-0.14, 0.0, 0.14):
-        b.box((0.1, 0.04, 0.2), (x, -0.13, 0.98), color="dbark", jit=0.01)
-    b.tube([(0, 0.15, 1.0), (0, 0.4, 0.75), (0, 0.62, 0.55), (0, 0.78, 0.5)], [0.08, 0.06, 0.04, 0.025], seg=5, color=skin)
-    b.slab([(0.0, 0.0), (0.1, 0.08), (0.0, 0.2), (-0.1, 0.08)], 0.03, plane="YZ", loc=(0, 0.84, 0.5), rot=(90, 0, 90),
+        b.sphere(0.17, 12, 9, loc=(s * 0.2, -0.2, 1.7), scale=(1.1, 0.62, 0.82), color=dark, jit=0.008)  # pecs
+        b.sphere(0.19, 12, 9, loc=(s * 0.52, 0.0, 1.82), scale=(1.0, 1.0, 0.9), color=skin, jit=0.01)  # delt
+        b.sphere(0.1, 8, 6, loc=(s * 0.17, 0.13, 2.0), scale=(1.3, 1.0, 0.7), color=dark)  # traps
+        b.limb((s * 0.5, 0.0, 1.86), (s * 0.62, 0.02, 2.0), 0.045, 0.0, 6, "bone")  # shoulder spikes
+        b.limb((s * 0.42, 0.06, 1.95), (s * 0.5, 0.1, 2.12), 0.035, 0.0, 6, "bone")
+    b.sphere(0.2, 12, 9, loc=(0, 0.12, 1.95), scale=(1.2, 1.0, 0.8), color=skin)  # hump
+    for z in (1.4, 1.6, 1.78, 1.92):  # spine spikes
+        b.limb((0, 0.26 - (z - 1.4) * 0.15, z), (0, 0.42 - (z - 1.4) * 0.15, z + 0.1), 0.045, 0.0, 6, "bone")
+    # glowing cracks and an ember in the belly
+    for s in (-1, 1):
+        b.slab([(-0.03, 0.14), (0.035, 0.02), (-0.015, -0.12), (0.01, 0.0)], 0.012, loc=(s * 0.12, -0.265, 1.7),
+               rot=(0, 0, 0), color="orange", glow=True)
+        b.slab([(-0.02, 0.1), (0.03, 0.0), (-0.01, -0.1)], 0.012, loc=(s * 0.36, -0.16, 1.5), rot=(0, 0, s * 35),
+               color="orange", glow=True)
+    b.sphere(0.05, 8, 6, loc=(0, -0.235, 1.28), scale=(1.0, 0.4, 1.3), color="orange", glow=True)
+    # belt with a skull buckle, tattered cloth front and back
+    b.cyl(0.3, 0.3, 0.09, seg=16, loc=(0, 0.05, 1.12), scale=(1.0, 0.8, 1.0), color="dbark")
+    b.sphere(0.055, 8, 6, loc=(0, -0.2, 1.12), scale=(1.0, 0.5, 1.0), color="bone")
+    b.box((0.03, 0.02, 0.02), (-0.02, -0.235, 1.12), color="black")
+    b.box((0.03, 0.02, 0.02), (0.02, -0.235, 1.12), color="black")
+    for x, h in ((-0.2, 0.26), (-0.07, 0.34), (0.07, 0.3), (0.2, 0.24)):
+        b.box((0.11, 0.025, h), (x, -0.2, 1.07 - h / 2), rot=(6, 0, x * 20), color="dbark", jit=0.008)
+    b.box((0.4, 0.03, 0.32), (0, 0.3, 0.98), rot=(-8, 0, 0), color="dbark", jit=0.01)
+    # arms: huge biceps, forearms with bracers, clawed hands
+    for s in (-1, 1):
+        sh, el, wr = (s * 0.56, 0.0, 1.78), (s * 0.66, -0.07, 1.3), (s * 0.58, -0.3, 0.9)
+        b.limb(sh, el, 0.17, 0.125, 10, skin)
+        b.sphere(0.13, 10, 8, loc=(s * 0.6, -0.03, 1.55), scale=(1.0, 1.0, 1.1), color=skin)  # bicep
+        b.sphere(0.115, 10, 8, loc=el, color=dark)
+        b.limb((s * 0.69, -0.04, 1.34), (s * 0.78, 0.0, 1.38), 0.035, 0.0, 6, "bone")  # elbow spike
+        b.limb(el, wr, 0.135, 0.085, 10, skin)
+        b.limb((s * 0.64, -0.12, 1.2), (s * 0.61, -0.21, 1.05), 0.14, 0.11, 10, "gunmetal")  # bracer
+        b.sphere(0.105, 10, 8, loc=wr, scale=(1.0, 1.0, 1.2), color=skin)  # palm
+        for k in (-1.5, -0.5, 0.5, 1.5):  # clawed fingers
+            fx = wr[0] + k * 0.045
+            b.limb((fx, wr[1] - 0.03, wr[2] - 0.08), (fx + s * 0.005, wr[1] - 0.1, wr[2] - 0.2), 0.03, 0.022, 6, skin)
+            b.limb((fx + s * 0.005, wr[1] - 0.1, wr[2] - 0.2), (fx + s * 0.01, wr[1] - 0.15, wr[2] - 0.3), 0.022, 0.0, 5, "bone")
+        b.limb((wr[0] - s * 0.1, wr[1] - 0.02, wr[2] - 0.04), (wr[0] - s * 0.15, wr[1] - 0.12, wr[2] - 0.16), 0.03, 0.0, 5, "bone")
+    # head: heavy skull, brow, glowing eyes, snout, underbite with tusks and teeth, horns
+    b.limb((0, 0.0, 1.9), (0, -0.1, 2.0), 0.16, 0.13, 10, skin)  # neck
+    b.sphere(0.22, 14, 10, loc=(0, -0.14, 2.06), scale=(0.95, 1.0, 0.92), color=skin, jit=0.008)
+    b.sphere(0.12, 10, 8, loc=(0, -0.3, 2.0), scale=(1.0, 1.15, 0.7), color=skin)  # snout
+    b.box((0.36, 0.1, 0.07), (0, -0.27, 2.14), rot=(-10, 0, 0), color=dark)  # brow ridge
+    for s in (-1, 1):
+        b.sphere(0.04, 8, 6, loc=(s * 0.09, -0.3, 2.1), scale=(1.1, 0.5, 0.7), color="yellow", glow=True)  # eyes
+        b.sphere(0.02, 6, 5, loc=(s * 0.09, -0.325, 2.1), scale=(0.5, 0.3, 1.2), color="black")  # slit pupil
+        b.sphere(0.04, 8, 6, loc=(s * 0.19, -0.12, 2.0), scale=(0.7, 1.0, 1.0), color=dark)  # cheek
+        b.sphere(0.018, 6, 5, loc=(s * 0.04, -0.42, 2.03), color="black")  # nostril
+        b.limb((s * 0.21, -0.12, 2.1), (s * 0.34, -0.08, 2.0), 0.03, 0.0, 5, "bone")  # cheek spikes (wide)
+        b.limb((s * 0.2, -0.02, 2.14), (s * 0.34, 0.12, 2.18), 0.05, 0.0, 6, dark)  # pointed ears
+        for r_, p in ((0.055, ((0.12, -0.05, 2.22), (0.24, 0.0, 2.34), (0.32, 0.1, 2.4), (0.32, 0.22, 2.46))),):
+            b.tube([(s * q[0], q[1], q[2]) for q in p], [0.06, 0.045, 0.03, 0.0], seg=6, color="bone")
+        b.limb((s * 0.075, -0.4, 1.9), (s * 0.095, -0.44, 2.05), 0.03, 0.0, 6, "bone")  # lower tusks
+    b.sphere(0.13, 10, 8, loc=(0, -0.28, 1.88), scale=(1.0, 1.1, 0.5), color=skin)  # lower jaw
+    b.sphere(0.06, 8, 6, loc=(0, -0.3, 1.94), scale=(1.5, 1.4, 0.45), color="orange", glow=True)  # glowing maw
+    for x in (-0.07, -0.035, 0.0, 0.035, 0.07):
+        b.limb((x, -0.37, 1.97), (x, -0.375, 1.91), 0.012, 0.0, 4, "bone")  # upper teeth
+        b.limb((x, -0.37, 1.93), (x, -0.375, 1.99), 0.012, 0.0, 4, "bone")
+    # tail with a bony spade
+    b.tube([(0, 0.2, 1.0), (0, 0.42, 0.8), (0, 0.66, 0.58), (0, 0.88, 0.5), (0, 1.0, 0.56)],
+           [0.095, 0.075, 0.055, 0.04, 0.03], seg=6, color=skin)
+    b.sphere(0.04, 8, 6, loc=(0, 1.0, 0.56), color=skin)
+    b.slab([(0.0, -0.02), (0.11, 0.07), (0.0, 0.24), (-0.11, 0.07)], 0.035, plane="YZ", loc=(0, 1.06, 0.6), rot=(90, 0, 90),
            color="bone")
 
 
@@ -5832,7 +5934,10 @@ def generate():
         clear_objects()
         b = Builder(seed=1000 + i)
         b.category = cat
+        global DETAIL
+        saved, DETAIL = DETAIL, DETAIL_BY_ASSET.get(name, DETAIL)
         fn(b)
+        DETAIL = saved
         variant = None
         if name in PALETTE_VARIANTS:
             # Its own materials on its own palette, under the usual names (the shared ones
