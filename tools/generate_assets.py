@@ -5624,6 +5624,246 @@ def fountain_rain(b):
 
 
 @asset("enemies")
+def enemy_buzzard(b):
+    """Common buzzard soaring, faces -Y, life size: 0.5 m from beak to tail tip and 1.6 m
+    across its spread wings, with its origin at the middle of its body (hover it in game).
+    A stocky raptor in mottled brown: a pale, streaked breast and belly, a dark brown back
+    and head, a fierce brow over each amber eye and a short yellow-based hooked beak. Its
+    wings are broad and held in a shallow V, every feather its own piece: rows of brown
+    coverts over the pale-barred secondaries, and long, dark primaries splayed out at the
+    tips like fingers. Its tail is a broad fan, banded dark near the end. Its yellow feet,
+    with black talons, hang tucked under its belly.
+
+    Rigged for a soaring and flapping animation (rest pose as modeled, wings spread
+    level). Sides are its own: l is +X.
+      body (root, at the middle of the body) > head
+      body > wing_<side>_0 (shoulder to elbow) > wing_<side>_1 (to the wrist) > wing_<side>_2 (to the tip of the hand)
+      body > tail_0 (root) > tail_1 (tip)
+      body > leg_<side> (hip to ankle)
+    Each feather follows the bone it grows from, blended across a joint when it grows
+    near one, so the wings fold and flap without gaps."""
+    S = 0.01  # laid out in centimeters
+    sides = {"l": 1, "r": -1}
+
+    def cm(*p):
+        return Vector(p) * S
+
+    # Wing joints (left side; the right mirrors in X): shoulder, elbow, wrist, hand tip.
+    wing = [Vector((6.0, -4.0, 3.5)), Vector((21.0, -1.0, 4.0)), Vector((39.0, -5.0, 4.5)), Vector((60.0, -1.0, 4.0))]
+    tail = [Vector((0, 15.0, 0.0)), Vector((0, 22.0, -0.4)), Vector((0, 30.0, -0.8))]
+    hips = {side: (Vector((s * 3.5, -2.0, -5.0)), Vector((s * 3.8, -4.5, -11.5))) for side, s in sides.items()}
+    head_c = Vector((0, -19.0, 6.5))
+
+    b.bone("body", cm(0, 0, 0), cm(0, -8, 1.0))
+    b.bone("head", cm(0, -12.0, 3.0), cm(0, -25.0, 6.0), "body")
+    for side, s in sides.items():
+        j = [cm(p.x * s, p.y, p.z) for p in wing]
+        b.bone(f"wing_{side}_0", j[0], j[1], "body")
+        b.bone(f"wing_{side}_1", j[1], j[2], f"wing_{side}_0")
+        b.bone(f"wing_{side}_2", j[2], j[3], f"wing_{side}_1")
+    b.bone("tail_0", cm(*tail[0]), cm(*tail[1]), "body")
+    b.bone("tail_1", cm(*tail[1]), cm(*tail[2]), "tail_0")
+    for side, (hip, ankle) in hips.items():
+        b.bone(f"leg_{side}", cm(*hip), cm(*ankle), "body")
+    b.P = M(scale=S)
+
+    def mark():
+        return len(b.bm.verts)
+
+    def since(m):
+        return [v for v in list(b.bm.verts)[m:] if v.is_valid]
+
+    def local(f):
+        return f.calc_center_median() / S
+
+    def oval_tube(sections, seg=10, color="wood"):
+        """Tube through `sections` of (center, half-width, half-height); 0 closes to a point."""
+        rings = b.tube([c for c, _, _ in sections], [1.0 if w > 0 else 0.0 for _, w, _ in sections],
+                       seg=seg, color=color)
+        for ring, (c, w, h) in zip(rings, sections):
+            c = b.P @ Vector(c)
+            for v in ring:
+                d = v.co - c
+                v.co = c + Vector((d.x * w, d.y * w, d.z * h))
+        return rings
+
+    def feather(root, u, length, width, color, thick=0.35, droop=0.5, tip=0.5):
+        """A flat feather from `root` along the unit vector `u`, its flat side up, widest
+        a third of the way out and rounded at the tip, drooping a little."""
+        root, u = Vector(root), Vector(u).normalized()
+        v = u.cross(Vector((0, 0, 1)))
+        if v.length < 1e-6:
+            v = Vector((1, 0, 0))
+        v.normalize()
+        n = v.cross(u)
+        if n.z < 0:
+            n = -n
+        outline = [(0, -0.25), (0.3, -0.5), (0.7, -0.45), (0.97, -0.2 * tip), (0.97, 0.2 * tip), (0.7, 0.45),
+                   (0.3, 0.5), (0, 0.25)]
+        top = [root + u * length * a + v * width * c - n * droop * a * a for a, c in outline]
+        coords = top + [p - n * thick for p in top]
+        k = len(outline)
+        faces = [tuple(range(k)), tuple(range(2 * k - 1, k - 1, -1))]
+        faces += [(i, (i + 1) % k, k + (i + 1) % k, k + i) for i in range(k)]
+        return b.poly(coords, faces, color=color)
+
+    # Body: a deep-chested barrel, pale and streaked beneath, dark brown above. Its
+    # front, inside the neck, blends into `head`.
+    def body_color(f):
+        c = local(f)
+        if c.z < 0.5 and c.y < 14:
+            return {"lsand": 3, "sand": 2, "white": 1, "dirt": 2}
+        return {"wood": 3, "dirt": 3, "lwood": 1}
+    m = mark()
+    oval_tube([((0, 22.0, -0.4), 0.5, 0.4), ((0, 17.0, 0.0), 3.5, 3.0), ((0, 10.0, 0.3), 6.5, 5.5),
+               ((0, 0.0, 0.8), 8.5, 7.5), ((0, -8.0, 1.8), 8.0, 7.2), ((0, -14.0, 3.2), 5.5, 5.5),
+               ((0, -17.5, 4.5), 0.0, 0.0)], seg=12, color=body_color)
+    for v in since(m):
+        w = smoothstep(-9.0, -15.0, v.co.y / S)
+        b.weigh([v], {k: x for k, x in (("body", 1 - w), ("head", w)) if x > 0})
+
+    # Head: a broad, flat-crowned skull, dark above and pale at the throat, with a heavy
+    # brow over an amber eye and a short hooked beak.
+    def head_color(f):
+        c = local(f) - head_c
+        if c.z < -1.5 and c.y < 1.0:
+            return {"lsand": 2, "sand": 1, "white": 1}
+        return {"dirt": 3, "wood": 2}
+    m = mark()
+    def on_head(x, y, z):
+        return tuple(head_c + Vector((x, y, z)))
+    b.ico(1, 2, loc=head_c, scale=(5.6, 6.0, 5.2), color=head_color)
+    for s in (-1, 1):
+        b.ico(1, 1, loc=on_head(s * 4.3, -3.6, 2.5), scale=(1.6, 3.0, 1.0), rot=(0, 0, s * -25), color="dbark")  # brow
+        b.ico(1, 1, loc=on_head(s * 4.7, -3.2, 0.9), scale=(0.9, 1.7, 1.7), color="orange")  # amber eye
+        b.ico(1, 0, loc=on_head(s * 5.35, -3.4, 0.9), scale=(0.35, 0.75, 0.75), color="black")  # pupil
+        b.ico(1, 0, loc=on_head(s * 5.45, -3.0, 1.45), scale=(0.2, 0.3, 0.3), color="white")  # glint
+    # Beak: yellow cere at the base, then a dark hooked bill curving down to a point.
+    oval_tube([(on_head(0, -4.8, 0.2), 2.6, 1.9), (on_head(0, -6.6, -0.3), 2.2, 1.7)], seg=8, color="yellow")
+    oval_tube([(on_head(0, -6.4, -0.2), 2.1, 1.7), (on_head(0, -8.2, -0.5), 1.5, 1.5),
+               (on_head(0, -9.4, -1.5), 0.9, 1.0), (on_head(0, -9.6, -3.0), 0.0, 0.0)], seg=8, color="bone")
+    b.ico(1, 0, loc=on_head(0, -7.0, -2.2), scale=(1.0, 1.4, 0.45), color="black")  # gape line
+    b.ico(1, 0, loc=on_head(-0.9, -8.0, 0.4), scale=(0.28, 0.28, 0.28), color="black")  # nostrils
+    b.ico(1, 0, loc=on_head(0.9, -8.0, 0.4), scale=(0.28, 0.28, 0.28), color="black")
+    b.weigh(since(m), {"head": 1.0})
+
+    # Tail: a broad fan of ten brown feathers, pale-barred near the base and with a dark
+    # band and a pale fringe at the end. Each bends from `tail_0` into `tail_1`.
+    m = mark()
+    oval_tube([((0, 12.0, 1.5), 5.5, 2.2), ((0, 18.0, 1.0), 4.2, 1.2), ((0, 23.0, 0.2), 2.5, 0.6),
+               ((0, 25.0, -0.2), 0.0, 0.0)], seg=8, color="wood")
+    fan = 10
+    for k in range(fan):
+        x = (k + 0.5) / fan * 2 - 1
+        a = math.radians(28 * x)
+        u = Vector((math.sin(a), math.cos(a), -0.1))
+        length = 17.0 - 2.0 * abs(x)
+        root = tail[0] + Vector((x * 1.4, -2.0, -0.04 * abs(x)))
+        feather(root, u, length, 4.2, {"wood": 3, "lwood": 1, "dirt": 1}, droop=1.0, tip=0.9)
+        feather(root + u * (length - 6.0) + Vector((0, 0, 0.1)), u, 4.6, 4.0, "dbark", droop=0.4, tip=0.9)
+        feather(root + u * (length - 1.4) + Vector((0, 0, 0.1)), u, 1.5, 3.4, "lsand", droop=0.2, tip=0.9)
+    for v in since(m):
+        y = v.co.y / S
+        w1 = smoothstep(22.0, 30.0, y)
+        w0 = smoothstep(14.0, 18.0, y) - w1
+        b.weigh([v], {k: x for k, x in (("body", 1 - w0 - w1), ("tail_0", w0), ("tail_1", w1)) if x > 0})
+
+    # Wings, broad and level. A thick leading edge runs out along the bones, and under
+    # rows of coverts the flight feathers fan out behind it: pale-barred secondaries along
+    # the forearm and long dark primaries from the hand, splayed at the tip like fingers.
+    def chain_point(p):
+        i = min(int(p), 2)
+        return i, p - i, wing[i].lerp(wing[i + 1], p - i)
+
+    def wing_weights(side, i, t):
+        bones = [f"wing_{side}_{k}" for k in range(3)]
+        prev = bones[i - 1] if i > 0 else "body"
+        if t > 0.8 and i < 2:
+            k = (t - 0.8) / 0.4
+            return {bones[i]: 1 - k, bones[i + 1]: k}
+        if t < 0.2:
+            k = (0.2 - t) / 0.4
+            return {bones[i]: 1 - k, prev: k}
+        return {bones[i]: 1.0}
+
+    for side, s in sides.items():
+        def grow(p, angle, length, width, color, lift=0.0, droop=0.5, tip=0.5):
+            """A feather at `p` along the bones, `angle` degrees round from straight back
+            toward the tip, skinned to the bones at its root."""
+            i, t, root = chain_point(p)
+            a = math.radians(angle)
+            m = mark()
+            feather(Vector((root.x * s, root.y, root.z + lift)), (s * math.sin(a), math.cos(a), 0),
+                    length, width, color, droop=droop, tip=tip)
+            b.weigh(since(m), wing_weights(side, i, t))
+
+        # Leading edge: shoulder to hand tip.
+        m = mark()
+        pts = [Vector((2.0, -2.5, 3.0))] + wing
+        oval_tube([((p.x * s, p.y, p.z), r, r * 0.55) for p, r in zip(pts, (4.2, 3.4, 2.4, 1.8, 0.0))],
+                  seg=8, color={"wood": 2, "dirt": 1})
+        joints = [cm(p.x * s, p.y, p.z) for p in pts]
+        bones = ["body"] + [f"wing_{side}_{k}" for k in range(3)]
+        for v in since(m):
+            best = None
+            for i, (a, c) in enumerate(zip(joints, joints[1:])):
+                d = c - a
+                t = min(max((v.co - a).dot(d) / d.length_squared, 0.0), 1.0)
+                dist = (v.co - (a + d * t)).length
+                if best is None or dist < best[0]:
+                    best = (dist, i, t)
+            _, i, t = best
+            w = {bones[i]: 1.0}
+            if t > 0.8 and i + 1 < len(bones):
+                k = (t - 0.8) / 0.4
+                w = {bones[i]: 1 - k, bones[i + 1]: k}
+            elif t < 0.2 and i > 0:
+                k = (0.2 - t) / 0.4
+                w = {bones[i]: 1 - k, bones[i - 1]: k}
+            b.weigh([v], w)
+
+        # Primaries: seven long dark feathers fingering out from the hand, outermost first.
+        for k in range(7):
+            q = 6 - k
+            x = q / 6
+            grow(2.0 + 0.95 * x, 6 + 78 * x, 21.0 + 7.0 * math.sin(math.pi * (0.25 + 0.7 * x)), 5.4,
+                 {"dbark": 2, "dirt": 3, "wood": 1}, lift=-0.1 - 0.05 * k, droop=1.2, tip=0.45)
+        # Secondaries: nine along the forearm, barred pale and dark.
+        for k in range(9):
+            q = 8 - k
+            x = q / 8
+            grow(0.45 + 1.55 * x, -8 + 24 * x, 18.5 + 3.0 * x, 6.6,
+                 {"lwood": 2, "wood": 2, "lsand": 1, "dirt": 1}, lift=-0.15 - 0.04 * k, droop=1.0, tip=0.85)
+        # Greater and median coverts, then lesser coverts along the front of the arm.
+        for k in range(8):
+            x = k / 7
+            grow(0.4 + 1.7 * x, -6 + 40 * x, 11.0, 5.8, {"wood": 3, "dirt": 2, "lwood": 1}, lift=0.3, droop=0.5, tip=0.85)
+        for k in range(10):
+            x = k / 9
+            grow(0.35 + 1.9 * x, -4 + 26 * x, 7.0, 5.4, {"dirt": 3, "wood": 2}, lift=0.55, droop=0.3, tip=0.85)
+        for k in range(8):
+            x = k / 7
+            grow(0.3 + 1.9 * x, -2 + 22 * x, 4.0, 4.6, {"dirt": 2, "wood": 2, "lwood": 1}, lift=0.8, droop=0.2, tip=0.85)
+
+    # Legs: feathered thighs tucked into the belly, yellow legs with four toes and black
+    # talons, hanging under it.
+    for side, s in sides.items():
+        hip, ankle = hips[side]
+        m = mark()
+        b.ico(1, 1, loc=(s * 3.8, -1.8, -4.2), scale=(2.8, 3.8, 3.2), color={"lwood": 2, "lsand": 1, "wood": 1})
+        b.tube([hip + Vector((0, 0, 0.5)), hip.lerp(ankle, 0.5), ankle], [1.1, 0.85, 0.9], seg=5, color="yellow")
+        for dx, dy, dz in ((0.9, -3.2, -0.6), (-0.4, -3.4, -0.7), (1.0, 2.0, -0.7), (-0.2, 2.2, -0.6)):
+            toe = ankle + Vector((s * dx, dy, dz))
+            mid = ankle.lerp(toe, 0.55) + Vector((0, 0, 0.4))
+            b.tube([ankle, mid, toe], [0.6, 0.5, 0.4], seg=4, color="yellow")
+            b.tube([toe, toe + Vector((0, dy * 0.2, -1.0)), toe + Vector((0, dy * 0.3, -1.9)), toe + Vector((0, dy * 0.2, -2.3))],
+                   [0.45, 0.35, 0.2, 0.0], seg=4, color="black")
+        for v in since(m):
+            w = smoothstep(-3.0, -7.0, v.co.z / S)
+            b.weigh([v], {k: x for k, x in (("body", 1 - w), (f"leg_{side}", w)) if x > 0})
+
+
+@asset("enemies")
 def enemy_butterfly(b):
     """A monarch butterfly, faces -Y, about 0.6 m across its spread wings (game size, not
     life size) and 0.35 m long to the tips of its antennae, with its origin at the middle

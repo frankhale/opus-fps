@@ -14,17 +14,18 @@ const STEP := 1.0
 ## Flat grass covering `area` (x/z rectangle) at height 0, solid underfoot (a collision
 ## box under it). Each face gets its own vertices so it can sit in the grass swatch, as
 ## the terrain tiles' faces do.
-static func build(area: Rect2) -> MeshInstance3D:
-	var nx := ceili(area.size.x / STEP)
-	var nz := ceili(area.size.y / STEP)
+## `step` is the size of its faces (coarser for far-off ground nobody walks close to).
+static func build(area: Rect2, step := STEP) -> MeshInstance3D:
+	var nx := ceili(area.size.x / step)
+	var nz := ceili(area.size.y / step)
 	var verts := PackedVector3Array()
 	var uvs := PackedVector2Array()
 	for j in nz:
 		for i in nx:
-			var x0 := area.position.x + i * STEP
-			var z0 := area.position.y + j * STEP
+			var x0 := area.position.x + i * step
+			var z0 := area.position.y + j * step
 			for c in [Vector2(0, 0), Vector2(1, 0), Vector2(0, 1), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)]:
-				verts.append(Vector3(x0 + c.x * STEP, 0.0, z0 + c.y * STEP))
+				verts.append(Vector3(x0 + c.x * step, 0.0, z0 + c.y * step))
 				uvs.append((GRASS_SWATCH * 16.0 + Vector2(2.0, 2.0) + c * 12.0) / Vector2(128.0, 64.0))
 	var normals := PackedVector3Array()
 	normals.resize(verts.size())

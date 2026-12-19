@@ -10,7 +10,7 @@ extends SceneTree
 ##   prefabs/pickups/  weapons, ammo, health, gems and the invulnerability powerup
 ##   prefabs/enemies/  floating eye, golem, spider, shadow cat, treant and pumpkin crab
 ##   prefabs/creatures/ the harmless island creatures: lynx ranger, dachshund, arcane eye,
-##                     jellyfish, lovebird and butterfly
+##                     jellyfish, lovebird, butterfly and buzzard
 ## Enemies and creatures build their model when the game runs, so each carries an
 ## EditorPreview showing it in the editor.
 ##
@@ -85,6 +85,7 @@ const ACTORS := {
 	"jellyfish": ["creatures", "res://scripts/enemies/jellyfish.gd", 1.0, false],
 	"lovebird": ["creatures", "res://scripts/enemies/lovebird.gd", 1.0, true],
 	"butterfly": ["creatures", "res://scripts/enemies/butterfly.gd", 1.0, true],
+	"buzzard": ["creatures", "res://scripts/enemies/buzzard.gd", 6.0, true],
 }
 
 var force := false

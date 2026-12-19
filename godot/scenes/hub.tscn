@@ -3,6 +3,7 @@
 [ext_resource type="Script" path="res://scripts/hub.gd" id="1_hub"]
 [ext_resource type="Script" path="res://scripts/portal.gd" id="2_portal"]
 [ext_resource type="PackedScene" path="res://prefabs/scenery/portal.tscn" id="2_w6xti"]
+[ext_resource type="PackedScene" path="res://prefabs/creatures/buzzard.tscn" id="3_buzzard"]
 
 [node name="Hub" type="Node3D" unique_id=322641886]
 script = ExtResource("1_hub")
@@ -29,3 +30,26 @@ transform = Transform3D(0.874157, 0, 0.485643, 0, 1, 0, -0.485643, 0, 0.874157, 
 script = ExtResource("2_portal")
 level = "island"
 title = "Island"
+
+[node name="Buzzards" type="Node3D" parent="."]
+
+[node name="Buzzard" parent="Buzzards" instance=ExtResource("3_buzzard")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
+radius = 34.0
+altitude = 38.0
+speed = 8.0
+
+[node name="Buzzard2" parent="Buzzards" instance=ExtResource("3_buzzard")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -15, 0, -20)
+radius = 48.0
+altitude = 50.0
+speed = 10.0
+clockwise = false
+start_angle = 2.0
+
+[node name="Buzzard3" parent="Buzzards" instance=ExtResource("3_buzzard")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 20, 0, 10)
+radius = 26.0
+altitude = 32.0
+speed = 7.0
+start_angle = 4.2

@@ -1,0 +1,13 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/enemies/buzzard.gd" id="1_3ludk"]
+[ext_resource type="Script" path="res://scripts/editor_preview.gd" id="2_6mymv"]
+[ext_resource type="PackedScene" path="res://assets/enemies/enemy_buzzard.glb" id="3_0vol4"]
+
+[node name="buzzard" type="CharacterBody3D" unique_id=1086028945]
+script = ExtResource("1_3ludk")
+
+[node name="EditorPreview" type="Node3D" parent="." unique_id=1207236799]
+transform = Transform3D(-6, 0, -5.245e-07, 0, 6, 0, 5.245e-07, 0, -6, 0, 0, 0)
+script = ExtResource("2_6mymv")
+model = ExtResource("3_0vol4")
