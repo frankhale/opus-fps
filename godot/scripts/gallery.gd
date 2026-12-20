@@ -43,6 +43,11 @@ const HEADING_SIZE := 96
 const HEADING_PIXEL := 0.009
 const NAME_SIZE := 48
 const NAME_PIXEL := 0.004
+## Extra light over the game's, so the models read clearly: the ambient and exposure are
+## multiplied by these, and a shadowless key light of this energy shines from the viewer's side.
+const AMBIENT_BOOST := 1.4
+const EXPOSURE_BOOST := 1.15
+const KEY_ENERGY := 1.1
 
 
 func _ready() -> void:
@@ -61,7 +66,21 @@ func _clear_air() -> void:
 		var env: Environment = we.environment.duplicate()
 		env.fog_enabled = false
 		env.volumetric_fog_enabled = false
+		# Brighter than the game: the sun shines from behind the rows, so the sides you look
+		# at would otherwise be in shade.
+		env.ambient_light_energy *= AMBIENT_BOOST
+		env.tonemap_exposure *= EXPOSURE_BOOST
+		env.ssao_intensity *= 0.5
 		we.environment = env
+		var key := DirectionalLight3D.new()
+		key.name = "GalleryKey"
+		key.light_color = Color(1.0, 0.96, 0.9)
+		key.light_energy = KEY_ENERGY
+		key.light_specular = 0.5
+		key.shadow_enabled = false
+		world.add_child(key)
+		# Shines from behind the viewer, high and a little to one side, away toward -Z.
+		key.look_at_from_position(Vector3(0.0, 20.0, 0.0), Vector3(-6.0, 10.0, -15.0))
 	var mist := world.find_child("GroundMist", false, false) as FogVolume
 	if mist:
 		mist.visible = false
