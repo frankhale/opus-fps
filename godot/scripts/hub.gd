@@ -23,6 +23,8 @@ const GRASS_SEED := 31
 ## feet (m), and the size of its faces.
 const SURROUND_HALF := 420.0
 const SURROUND_STEP := 10.0
+## Half the width of the square covered by the distant meadow (m): to the far mountains' feet.
+const MEADOW_HALF := 260.0
 ## Seeds the mountains' placement.
 const MOUNTAIN_SEED := 7
 const MOUNTAIN := preload("res://prefabs/terrain/terrain_mountain.tscn")
@@ -86,10 +88,20 @@ func build() -> void:
 	var portals := get_node_or_null("Portals")
 	if portals:
 		keep_off.append(portals)
-	var grass := GrassField.build(field, GRASS_SEED, func(_x: float, _z: float) -> float: return 0.0,
+	# Normal grass goes on past the field's edge as far as it's drawn from the player (who
+	# can't go beyond the walls), so the field's grass runs on over the plain ground.
+	var reach := field.grow(GrassField.RANGE)
+	var grass := GrassField.build(reach, GRASS_SEED, func(_x: float, _z: float) -> float: return 0.0,
 		GrassField.bare_under(keep_off))
 	if grass:
 		add_child(grass)
+	# Beyond that, grass all the way to the mountains: big tufts, drawn from far off.
+	var outer := Rect2(-MEADOW_HALF, -MEADOW_HALF, MEADOW_HALF * 2.0, MEADOW_HALF * 2.0)
+	var meadow := GrassField.build(outer, GRASS_SEED + 1, func(_x: float, _z: float) -> float: return 0.0,
+		[reach.grow(-4.0)] as Array[Rect2], GrassField.FAR_MEADOW)
+	if meadow:
+		meadow.name = "Meadow"
+		add_child(meadow)
 	add_child(_trees())
 	add_child(_mountains())
 	var walls := StaticBody3D.new()
