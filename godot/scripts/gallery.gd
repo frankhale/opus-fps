@@ -50,6 +50,15 @@ const EXPOSURE_BOOST := 1.15
 const KEY_ENERGY := 1.1
 
 
+## The fenced field, which the minimap charts.
+var _area := Rect2(-64.0, -64.0, 128.0, 128.0)
+
+
+## The area the minimap charts: the field.
+func map_rect() -> Rect2:
+	return _area
+
+
 func _ready() -> void:
 	build()
 	if not Engine.is_editor_hint():
@@ -167,6 +176,7 @@ func build() -> void:
 	area = Rect2(area.get_center() - Vector2(side, side) / 2.0, Vector2(side, side))
 	add_child(FlatGround.build(area))
 	_fence(area)
+	_area = area
 
 
 ## Hangs the arcs under the golem and returns its bounds stretched down to the ground,

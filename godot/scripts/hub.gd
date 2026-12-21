@@ -76,6 +76,11 @@ func _ready() -> void:
 		_place_player.call_deferred()  # once the world around it is ready
 
 
+## The area the minimap charts: the field.
+func map_rect() -> Rect2:
+	return Rect2(-HALF_SIZE, -HALF_SIZE, HALF_SIZE * 2.0, HALF_SIZE * 2.0)
+
+
 ## Builds the ground, grass and walls (freeing any built before; the saved nodes stay).
 func build() -> void:
 	for c in get_children():

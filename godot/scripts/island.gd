@@ -110,6 +110,12 @@ func _ready() -> void:
 		_place_player.call_deferred()  # once the world around it is ready
 
 
+## The area the minimap charts: the island and the shallows round it.
+func map_rect() -> Rect2:
+	var half := COAST_RADIUS + COAST_WANDER + WADE + 6.0
+	return Rect2(-half, -half, half * 2.0, half * 2.0)
+
+
 ## Builds the ground, sea and walls (freeing any built before; the saved nodes stay), sets
 ## the ruins and houses on their levelled ground, and in the game keeps the creatures to
 ## where they may go.

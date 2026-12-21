@@ -116,7 +116,6 @@ anchors_preset = 0
 mouse_filter = 2
 script = ExtResource("4_minimap")
 player_path = NodePath("../../SubViewportContainer/SubViewport/World/Player")
-world_viewport_path = NodePath("../../SubViewportContainer/SubViewport")
 
 [node name="WeaponPanel" type="Control" parent="HUD"]
 layout_mode = 3
