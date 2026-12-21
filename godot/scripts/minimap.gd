@@ -19,10 +19,11 @@ extends Control
 @export var large_scale := 2
 @export var margin := 12.0
 
-const FRAME_COLOR := Color(0.91, 0.85, 0.7)
-const BACKDROP_COLOR := Color(0.08, 0.09, 0.1, 0.75)
-const ARROW_COLOR := Color(0.91, 0.85, 0.7)
+const FRAME_COLOR := FacetStyle.RIM
+const ARROW_COLOR := Color(0.92, 0.97, 1.0)
 const ENEMY_COLOR := Color(0.95, 0.15, 0.1)
+## Size of the cut corners (top-left and bottom-right) of the faceted frame.
+const CHAMFER := 14.0
 
 var _player: Node3D
 var _map_viewport: SubViewport
@@ -90,7 +91,13 @@ func _process(_delta: float) -> void:
 
 
 func _draw() -> void:
-	draw_rect(Rect2(Vector2(-4, -4), size + Vector2(8, 8)), BACKDROP_COLOR)
+	var rect := Rect2(Vector2.ZERO, size)
+	var cut := CHAMFER * (1.5 if _large else 1.0)
+	var cuts := Vector4(cut, 0.0, cut, 0.0)
+	# Faceted frame; the map itself is clipped to the same cut-corner shape.
+	draw_colored_polygon(FacetStyle.chamfer(rect.grow(7.0), cuts + Vector4(7, 0, 7, 0)), Color(FRAME_COLOR, 0.14))
+	draw_colored_polygon(FacetStyle.chamfer(rect.grow(4.0), cuts + Vector4(4, 0, 4, 0)), FRAME_COLOR)
+	draw_colored_polygon(FacetStyle.chamfer(rect.grow(2.0), cuts + Vector4(2, 0, 2, 0)), Color(0.03, 0.05, 0.08))
 	# World XZ -> map pixels (north-up: +X right, +Z down).
 	var p := _player.global_position
 	var player_px := Vector2(p.x + world_extent, p.z + world_extent) / (world_extent * 2.0) * map_pixels
@@ -100,12 +107,18 @@ func _draw() -> void:
 		var w := float(window_pixels)
 		var origin := (player_px - Vector2(w, w) / 2.0).clamp(Vector2.ZERO, Vector2(map_pixels - w, map_pixels - w))
 		region = Rect2(origin.round(), Vector2(w, w))
-	draw_texture_rect_region(_map_viewport.get_texture(), Rect2(Vector2.ZERO, size), region)
-	draw_rect(Rect2(Vector2.ZERO, size), FRAME_COLOR, false, 2.0)
+	var shape := FacetStyle.chamfer(rect, cuts)
+	var uvs := PackedVector2Array()
+	for v in shape:
+		uvs.append((region.position + v / size * region.size) / float(map_pixels))
+	draw_colored_polygon(shape, Color.WHITE, uvs, _map_viewport.get_texture())
 
-	var font := ThemeDB.fallback_font
+	# A gold diamond marks north on the top edge.
+	var n_at := Vector2(size.x / 2.0, -2.0)
+	var nr := 11.0 if _large else 9.0
+	draw_colored_polygon(FacetStyle.diamond(n_at, nr), FacetStyle.RIM_GOLD)
 	var fs := 14 if _large else 11
-	draw_string(font, Vector2(size.x / 2.0 - fs * 0.35, fs + 2.0), "N", HORIZONTAL_ALIGNMENT_LEFT, -1, fs, FRAME_COLOR)
+	draw_string(FacetStyle.font(), n_at + Vector2(-fs * 0.32, fs * 0.36), "N", HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.04, 0.06, 0.09))
 
 	var px_per_map := size / region.size
 	for e in get_tree().get_nodes_in_group("enemies"):
@@ -114,7 +127,7 @@ func _draw() -> void:
 		var ep: Vector3 = e.global_position
 		var epx := (Vector2(ep.x + world_extent, ep.z + world_extent) / (world_extent * 2.0) * map_pixels - region.position) * px_per_map
 		if Rect2(Vector2.ZERO, size).has_point(epx):
-			draw_rect(Rect2(epx - Vector2(2.5, 2.5), Vector2(5, 5)), ENEMY_COLOR)
+			draw_colored_polygon(FacetStyle.diamond(epx, 3.5), ENEMY_COLOR)
 
 	var center := ((player_px - region.position) * size / region.size).clamp(Vector2.ZERO, size)
 	var yaw := _player.global_rotation.y
@@ -129,4 +142,4 @@ func _draw() -> void:
 	])
 	draw_colored_polygon(arrow, ARROW_COLOR)
 	arrow.append(arrow[0])
-	draw_polyline(arrow, Color.BLACK, 1.5)
+	draw_polyline(arrow, Color(0.02, 0.04, 0.07), 1.5)

@@ -58,8 +58,9 @@ func _ready() -> void:
 
 	_label = Label.new()
 	var settings := LabelSettings.new()
-	settings.font_size = 22
-	settings.font_color = Color(0.91, 0.85, 0.7)
+	settings.font = FacetStyle.font()
+	settings.font_size = 26
+	settings.font_color = FacetStyle.TEXT_GREEN
 	settings.outline_size = 5
 	settings.outline_color = Color(0, 0, 0, 0.85)
 	_label.label_settings = settings

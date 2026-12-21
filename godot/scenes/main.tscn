@@ -1,4 +1,4 @@
-[gd_scene load_steps=16 format=3]
+[gd_scene load_steps=17 format=3]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="Shader" path="res://materials/ps1_post.gdshader" id="2_post"]
@@ -12,6 +12,7 @@
 [ext_resource type="Script" path="res://scripts/health_bar.gd" id="10_health"]
 [ext_resource type="Script" path="res://scripts/dev_console.gd" id="11_console"]
 [ext_resource type="Script" path="res://scripts/gem_counter.gd" id="12_gems"]
+[ext_resource type="Script" path="res://scripts/facet_panel.gd" id="13_panel"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_post"]
 shader = ExtResource("2_post")
@@ -117,20 +118,36 @@ script = ExtResource("4_minimap")
 player_path = NodePath("../../SubViewportContainer/SubViewport/World/Player")
 world_viewport_path = NodePath("../../SubViewportContainer/SubViewport")
 
+[node name="WeaponPanel" type="Control" parent="HUD"]
+layout_mode = 3
+anchors_preset = 3
+anchor_left = 1.0
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -444.0
+offset_top = -118.0
+offset_right = -20.0
+offset_bottom = -16.0
+grow_horizontal = 0
+grow_vertical = 0
+mouse_filter = 2
+script = ExtResource("13_panel")
+cuts = Vector4(24, 0, 0, 0)
+
 [node name="WeaponName" type="Label" parent="HUD"]
 anchors_preset = 3
 anchor_left = 1.0
 anchor_top = 1.0
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_left = -320.0
-offset_top = -124.0
-offset_right = -24.0
-offset_bottom = -98.0
+offset_left = -420.0
+offset_top = -110.0
+offset_right = -40.0
+offset_bottom = -84.0
 grow_horizontal = 0
 grow_vertical = 0
 label_settings = SubResource("LabelSettings_weapon")
-horizontal_alignment = 2
 
 [node name="AmmoDisplay" type="Control" parent="HUD"]
 layout_mode = 3
@@ -139,10 +156,10 @@ anchor_left = 1.0
 anchor_top = 1.0
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_left = -424.0
-offset_top = -98.0
-offset_right = -24.0
-offset_bottom = -18.0
+offset_left = -420.0
+offset_top = -82.0
+offset_right = -36.0
+offset_bottom = -24.0
 grow_horizontal = 0
 grow_vertical = 0
 mouse_filter = 2
@@ -168,10 +185,10 @@ layout_mode = 3
 anchors_preset = 2
 anchor_top = 1.0
 anchor_bottom = 1.0
-offset_left = 27.0
-offset_top = -49.0
-offset_right = 307.0
-offset_bottom = -25.0
+offset_left = 24.0
+offset_top = -84.0
+offset_right = 364.0
+offset_bottom = -20.0
 grow_vertical = 0
 mouse_filter = 2
 script = ExtResource("10_health")
@@ -181,10 +198,10 @@ layout_mode = 3
 anchors_preset = 2
 anchor_top = 1.0
 anchor_bottom = 1.0
-offset_left = 24.0
-offset_top = -98.0
-offset_right = 224.0
-offset_bottom = -58.0
+offset_left = 28.0
+offset_top = -138.0
+offset_right = 228.0
+offset_bottom = -96.0
 grow_vertical = 0
 mouse_filter = 2
 script = ExtResource("12_gems")

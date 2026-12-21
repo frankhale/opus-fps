@@ -65,15 +65,17 @@ func _ready() -> void:
 
 	# Sits just left of the rows, which are full whenever there is an overflow.
 	_overflow = Label.new()
-	_overflow.add_theme_font_size_override("font_size", 18)
+	_overflow.add_theme_font_override("font", FacetStyle.font())
+	_overflow.add_theme_font_size_override("font_size", 17)
+	_overflow.add_theme_color_override("font_color", FacetStyle.TEXT_DIM)
 	_overflow.add_theme_color_override("font_outline_color", Color.BLACK)
 	_overflow.add_theme_constant_override("outline_size", 4)
-	_overflow.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_overflow.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_overflow.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_overflow.anchor_top = 0.5
 	_overflow.anchor_bottom = 0.5
-	_overflow.offset_left = -90.0
-	_overflow.offset_right = -6.0
+	_overflow.offset_left = 4.0
+	_overflow.offset_right = 90.0
 	_overflow.offset_top = -14.0
 	_overflow.offset_bottom = 14.0
 	add_child(_overflow)

@@ -10,7 +10,7 @@ extends Control
 @export var hit_sound: AudioStream
 @export var kill_sound: AudioStream
 
-const COLOR := Color(0.95, 0.92, 0.85)
+const COLOR := Color(0.78, 0.96, 1.0)
 const ENEMY_COLOR := Color(1.0, 0.2, 0.15)
 const OUTLINE := Color(0.0, 0.0, 0.0, 0.75)
 const LINE := 2.0
@@ -120,10 +120,11 @@ func _line(a: Vector2, b: Vector2, color: Color) -> void:
 
 
 func _dot(at: Vector2, r: float, color: Color) -> void:
-	draw_circle(at, r + 1.0, OUTLINE)
-	draw_circle(at, r, color)
+	draw_colored_polygon(FacetStyle.diamond(at, r + 1.5), OUTLINE)
+	draw_colored_polygon(FacetStyle.diamond(at, r + 0.5), color)
 
 
+## An octagon rather than a circle, to match the faceted HUD.
 func _ring(at: Vector2, r: float, color: Color) -> void:
-	draw_arc(at, r, 0.0, TAU, 24, OUTLINE, LINE + 2.0)
-	draw_arc(at, r, 0.0, TAU, 24, color, LINE)
+	draw_arc(at, r, PI / 8.0, TAU + PI / 8.0, 8, OUTLINE, LINE + 2.0)
+	draw_arc(at, r, PI / 8.0, TAU + PI / 8.0, 8, color, LINE)

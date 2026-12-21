@@ -8,6 +8,7 @@ extends CanvasLayer
 
 @export var weapons_path: NodePath
 
+@onready var weapon_panel: Control = $WeaponPanel
 @onready var weapon_label: Label = $WeaponName
 @onready var ammo_display: AmmoDisplay = $AmmoDisplay
 @onready var health_bar: HealthBar = $HealthBar
@@ -29,6 +30,7 @@ func _ready() -> void:
 	add_to_group("hud")
 	_weapons = get_node(weapons_path)
 	_player = _weapons.get_parent()
+	_style_labels()
 	_weapons.weapon_changed.connect(func(_w): _refresh())
 	_weapons.ammo_changed.connect(func(_t, _a): _refresh())
 	_weapons.message.connect(show_message)
@@ -41,6 +43,7 @@ func _ready() -> void:
 	death_screen.visible = false
 	_powerup_label = Label.new()
 	var settings := LabelSettings.new()
+	settings.font = FacetStyle.font()
 	settings.font_size = 22
 	settings.font_color = Pickup.POWERUP_COLOR
 	settings.outline_size = 6
@@ -69,6 +72,23 @@ func _ready() -> void:
 	show_message("Find a weapon")
 
 
+## Faceted Glass type for the text the scene sets up: the weapon name, pickup messages
+## and the death screen. The weapon name sits on the left of its panel.
+func _style_labels() -> void:
+	var weapon := weapon_label.label_settings.duplicate() as LabelSettings
+	weapon.font = FacetStyle.font()
+	weapon.font_size = 18
+	weapon.font_color = FacetStyle.TEXT
+	weapon_label.label_settings = weapon
+	var message := weapon.duplicate() as LabelSettings
+	message.font_color = FacetStyle.TEXT_GREEN
+	message.font_size = 20
+	message_label.label_settings = message
+	var death := (death_screen.get_node("Label") as Label).label_settings.duplicate() as LabelSettings
+	death.font = FacetStyle.font()
+	(death_screen.get_node("Label") as Label).label_settings = death
+
+
 func _process(_delta: float) -> void:
 	var left: float = _player.invulnerable_time
 	_powerup_label.visible = left > 0.0 and (left > 3.0 or fmod(left, 0.5) > 0.2)
@@ -78,6 +98,7 @@ func _process(_delta: float) -> void:
 
 func _refresh() -> void:
 	var w := _weapons.current
+	weapon_panel.visible = w != null
 	weapon_label.visible = w != null
 	if w == null:
 		ammo_display.show_ammo("", 0)
