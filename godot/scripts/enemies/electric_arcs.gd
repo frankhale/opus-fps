@@ -32,6 +32,8 @@ var _sparks: GPUParticles3D
 var _smoke: GPUParticles3D
 var _light: OmniLight3D
 var _timer := 0.0
+## The `spread` the sparks and smoke were last set to.
+var _placed_spread := -1.0
 var _rng := RandomNumberGenerator.new()
 
 
@@ -119,6 +121,8 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	if not Engine.is_editor_hint() and AnimationThrottle.unseen(self):
+		return
 	_place_ground_parts()
 	_timer -= delta
 	if _timer <= 0.0:
@@ -135,10 +139,13 @@ func _place_ground_parts() -> void:
 	_ground.position = Vector3(0.0, -drop + 0.03, 0.0)
 	_ground.scale = Vector3(size, 1.0, size)
 	_sparks.position = Vector3(0.0, -drop + 0.05, 0.0)
-	(_sparks.process_material as ParticleProcessMaterial).emission_box_extents = Vector3(spread, 0.02, spread)
 	_sparks.amount_ratio = clampf(0.4 * intensity, 0.0, 1.0)
 	_smoke.position = _sparks.position
-	(_smoke.process_material as ParticleProcessMaterial).emission_box_extents = Vector3(spread, 0.05, spread)
+	if spread != _placed_spread:
+		# Setting these makes the particle materials update, so only when they change.
+		_placed_spread = spread
+		(_sparks.process_material as ParticleProcessMaterial).emission_box_extents = Vector3(spread, 0.02, spread)
+		(_smoke.process_material as ParticleProcessMaterial).emission_box_extents = Vector3(spread, 0.05, spread)
 	_smoke.amount_ratio = clampf(0.5 + 0.25 * intensity, 0.0, 1.0)
 	_light.position = Vector3(0.0, -drop * 0.4, 0.0)
 

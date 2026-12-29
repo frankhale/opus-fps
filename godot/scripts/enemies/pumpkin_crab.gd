@@ -317,7 +317,8 @@ func _physics_process(delta: float) -> void:
 		e.amount_ratio = lerpf(EMBER_RATE.x, EMBER_RATE.y, heat) / EMBER_RATE.y
 	_flash_amount = move_toward(_flash_amount, 0.0, delta * 6.0)
 	_set_glow(FLAME, maxf(_flash_amount, _charge * 0.25))
-	_animate(delta)
+	if _throttle.due(self, delta, 0.0, alerted):
+		_animate(_throttle.delta)
 
 
 ## Scuttling toward its target in quick bursts; stops on arrival or when it gets stuck.

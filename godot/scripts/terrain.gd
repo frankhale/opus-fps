@@ -127,66 +127,35 @@ func build() -> void:
 	tile_faces.clear()
 	if tiles.is_empty():
 		return
-	var n := 2 * half + 1
-	# chunk -> material -> [vertices, normals, uvs]
-	var chunks := {}
-	var heights := {}
-	for j in n:
-		for i in n:
-			var entry := tiles[j * n + i].split(":")
-			var origin := Vector3((i - half) * TILE, 0.0, (j - half) * TILE)
-			var xf := Transform3D(Basis(Vector3.UP, deg_to_rad(float(entry[1]))), origin)
-			@warning_ignore("integer_division")
-			var key := Vector2i(i / CHUNK, j / CHUNK)
-			if not chunks.has(key):
-				chunks[key] = {}
-			var faces := PackedVector3Array()
-			for surf in _tile_surfaces(entry[0]):
-				var mat: Material = surf[0]
-				var water := _is_water(mat)
-				if not chunks[key].has(mat):
-					chunks[key][mat] = [PackedVector3Array(), PackedVector3Array(), PackedVector2Array()]
-				var out: Array = chunks[key][mat]
-				var src_v: PackedVector3Array = surf[1]
-				var src_n: PackedVector3Array = surf[2]
-				var src_uv: PackedVector2Array = surf[3]
-				for t in range(0, src_v.size(), 3):
-					var tri: Array[Vector3] = []
-					for k in 3:
-						var p := xf * src_v[t + k]
-						# Shared edges between tiles must get identical heights.
-						var hk := Vector2i(roundi(p.x * 64.0), roundi(p.z * 64.0))
-						if not heights.has(hk):
-							heights[hk] = height(p.x, p.z)
-						p.y += heights[hk]
-						tri.append(p)
-					var nrm := (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalized()
-					if nrm.dot(xf.basis * src_n[t]) < 0.0:
-						nrm = -nrm
-					for k in 3:
-						out[0].append(tri[k])
-						out[1].append(nrm)
-						out[2].append(src_uv[t + k])
-						if keep_faces and not water:
-							faces.append(tri[k])
-			if keep_faces:
-				tile_faces.append({"min": Vector2(origin.x - TILE / 2, origin.z - TILE / 2),
-					"max": Vector2(origin.x + TILE / 2, origin.z + TILE / 2), "faces": faces})
-	for key in chunks:
+	# Bending the tiles over the hills is the slow part, so the chunks share it out among the
+	# worker threads. Everything they read is made ready first.
+	for entry in tiles:
+		_tile_surfaces(entry.get_slice(":", 0))
+	height(0.0, 0.0)
+	if keep_faces:
+		tile_faces.resize(tiles.size())
+	var side := _chunks_per_side()
+	var chunks := []
+	chunks.resize(side * side)
+	var task := WorkerThreadPool.add_group_task(_bend_chunk.bind(chunks), chunks.size(), -1, true, "Terrain chunks")
+	WorkerThreadPool.wait_for_group_task_completion(task)
+	for c in chunks.size():
 		var mesh := ArrayMesh.new()
 		var all := PackedVector3Array()
-		for mat in chunks[key]:
+		for mat: Material in chunks[c]:
+			var surface: Array = chunks[c][mat]
 			var a := []
 			a.resize(Mesh.ARRAY_MAX)
-			a[Mesh.ARRAY_VERTEX] = chunks[key][mat][0]
-			a[Mesh.ARRAY_NORMAL] = chunks[key][mat][1]
-			a[Mesh.ARRAY_TEX_UV] = chunks[key][mat][2]
+			a[Mesh.ARRAY_VERTEX] = surface[0]
+			a[Mesh.ARRAY_NORMAL] = surface[1]
+			a[Mesh.ARRAY_TEX_UV] = surface[2]
 			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
 			mesh.surface_set_material(mesh.get_surface_count() - 1, mat)
 			if not _is_water(mat):  # creek water is walk-through: you wade on the bed
-				all.append_array(chunks[key][mat][0])
+				all.append_array(surface[0])
 		var mi := MeshInstance3D.new()
-		mi.name = "Chunk_%d_%d" % [key.x, key.y]
+		@warning_ignore("integer_division")
+		mi.name = "Chunk_%d_%d" % [c % side, c / side]
 		mi.mesh = mesh
 		mi.set_meta("generated", true)
 		var body := StaticBody3D.new()
@@ -197,6 +166,63 @@ func build() -> void:
 		body.add_child(shape)
 		mi.add_child(body)
 		add_child(mi)
+
+
+func _chunks_per_side() -> int:
+	return ceili((2 * half + 1) / float(CHUNK))
+
+
+## Lays out chunk number `index`'s tiles over the hills, into `chunks[index]` as
+## {material: [vertices, normals, uvs]}. Runs on a worker thread.
+func _bend_chunk(index: int, chunks: Array) -> void:
+	var n := 2 * half + 1
+	var side := _chunks_per_side()
+	@warning_ignore("integer_division")
+	var first := Vector2i(index % side, index / side) * CHUNK
+	var surfaces := {}
+	var heights := {}
+	for j in range(first.y, mini(first.y + CHUNK, n)):
+		for i in range(first.x, mini(first.x + CHUNK, n)):
+			var entry := tiles[j * n + i].split(":")
+			var origin := Vector3((i - half) * TILE, 0.0, (j - half) * TILE)
+			var xf := Transform3D(Basis(Vector3.UP, deg_to_rad(float(entry[1]))), origin)
+			var faces := PackedVector3Array()
+			for surf in _tile_surfaces(entry[0]):
+				var mat: Material = surf[0]
+				if not surfaces.has(mat):
+					surfaces[mat] = [PackedVector3Array(), PackedVector3Array(), PackedVector2Array()]
+				var out: Array = surfaces[mat]
+				var v: PackedVector3Array = xf * (surf[1] as PackedVector3Array)
+				var normals: PackedVector3Array = surf[2]
+				for k in v.size():
+					# Shared edges between tiles must get identical heights, in other chunks too, so
+					# a height is taken at the nearest 1/64 m.
+					var p := v[k]
+					var hk := Vector2i(roundi(p.x * 64.0), roundi(p.z * 64.0))
+					var h: Variant = heights.get(hk)
+					if h == null:
+						h = height(hk.x / 64.0, hk.y / 64.0)
+						heights[hk] = h
+					p.y += h
+					v[k] = p
+				var flat := PackedVector3Array()
+				flat.resize(v.size())
+				for t in range(0, v.size(), 3):
+					var nrm := (v[t + 1] - v[t]).cross(v[t + 2] - v[t]).normalized()
+					if nrm.dot(xf.basis * normals[t]) < 0.0:
+						nrm = -nrm
+					flat[t] = nrm
+					flat[t + 1] = nrm
+					flat[t + 2] = nrm
+				out[0].append_array(v)
+				out[1].append_array(flat)
+				out[2].append_array(surf[3])
+				if keep_faces and not _is_water(mat):
+					faces.append_array(v)
+			if keep_faces:
+				tile_faces[j * n + i] = {"min": Vector2(origin.x - TILE / 2, origin.z - TILE / 2),
+					"max": Vector2(origin.x + TILE / 2, origin.z + TILE / 2), "faces": faces}
+	chunks[index] = surfaces
 
 
 ## A tile model's surfaces as flat triangle lists: [material, vertices, normals, uvs].

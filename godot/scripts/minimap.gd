@@ -7,6 +7,8 @@ extends Control
 ## at startup (call refresh() to repaint it); the icons follow their pickups and enemies as
 ## they move. The corner minimap shows a window around the player that scrolls as they move;
 ## the "toggle_map" action shows the whole map, with a key to the icons.
+## The map is redrawn REDRAWS times a second, as it scrolls slowly enough for that not to show;
+## only the player's arrow, on a node of its own, turns with every frame.
 
 @export var player_path: NodePath
 ## Meters across the corner minimap's window.
@@ -30,6 +32,8 @@ const PORTAL_COLOR := Color(0.85, 0.5, 1.0)
 const CAMP_COLOR := Color(1.0, 0.5, 0.15)
 const EXPLOSIVE_COLOR := Color(0.9, 0.25, 0.2)
 const PLACE_COLOR := Color(1.0, 0.95, 0.8)
+## Redraws of the map a second.
+const REDRAWS := 30.0
 ## Size of the cut corners (top-left and bottom-right) of the faceted frame.
 const CHAMFER := 14.0
 ## What the large map's key shows: icon kind and name.
@@ -41,12 +45,23 @@ var _player: Node3D
 var _map: MapPainter
 var _texture: ImageTexture
 var _large := false
+## Seconds until the next redraw.
+var _wait := 0.0
+## The player's arrow, and where on the map it stands.
+var _arrow: Control
+var _arrow_at := Vector2.ZERO
+## The icons, ready to draw: [kind, size] -> mesh.
+var _icon_meshes := {}
 
 
 func _ready() -> void:
 	_player = get_node(player_path)
 	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_arrow = Control.new()
+	_arrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_arrow.draw.connect(_draw_arrow)
+	add_child(_arrow)
 	get_viewport().size_changed.connect(_layout)
 	_layout()
 	refresh.call_deferred()  # once the level around the player is ready
@@ -78,10 +93,15 @@ func _layout() -> void:
 	size = Vector2(side, side)
 	position = (screen - size) / 2.0 if _large else Vector2(screen.x - side - margin, margin)
 	queue_redraw()
+	_arrow.queue_redraw()
 
 
-func _process(_delta: float) -> void:
-	queue_redraw()
+func _process(delta: float) -> void:
+	_arrow.queue_redraw()
+	_wait -= delta
+	if _wait <= 0.0:
+		_wait = 1.0 / REDRAWS
+		queue_redraw()
 
 
 func _draw() -> void:
@@ -105,6 +125,7 @@ func _draw() -> void:
 		var w := minf(window_meters * MapPainter.PPM, map_px)
 		var origin := (player_px - Vector2(w, w) / 2.0).clamp(Vector2.ZERO, Vector2(map_px - w, map_px - w))
 		region = Rect2(origin, Vector2(w, w))
+	_arrow_at = ((player_px - region.position) * size / region.size).clamp(Vector2.ZERO, size)
 	var shape := FacetStyle.chamfer(rect, cuts)
 	var uvs := PackedVector2Array()
 	for v in shape:
@@ -159,23 +180,28 @@ func _draw() -> void:
 		var at: Vector2 = (_map.to_pixel(place.at) - region.position) * k
 		_label(at, place.name, PLACE_COLOR, inside)
 
-	var center := ((player_px - region.position) * k).clamp(Vector2.ZERO, size)
+	if _large:
+		_draw_key(rect)
+
+
+## The player, standing where the map last had them and pointing the way they face now.
+func _draw_arrow() -> void:
+	if _map == null:
+		return
+	var center := _arrow_at
 	var yaw := _player.global_rotation.y
 	var fwd := Vector2(-sin(yaw), -cos(yaw))
 	var side := Vector2(-fwd.y, fwd.x)
-	var pr := r * 1.4
+	var pr := (4.5 if _large else 4.0) * 1.4
 	var arrow := PackedVector2Array([
 		center + fwd * pr * 1.6,
 		center - fwd * pr + side * pr,
 		center - fwd * pr * 0.4,
 		center - fwd * pr - side * pr,
 	])
-	draw_colored_polygon(arrow, ARROW_COLOR)
+	_arrow.draw_colored_polygon(arrow, ARROW_COLOR)
 	arrow.append(arrow[0])
-	draw_polyline(arrow, Color(0.02, 0.04, 0.07), 1.5)
-
-	if _large:
-		_draw_key(rect)
+	_arrow.draw_polyline(arrow, Color(0.02, 0.04, 0.07), 1.5)
 
 
 func _pickup_kind(pk: Pickup) -> String:
@@ -221,47 +247,70 @@ func _draw_key(rect: Rect2) -> void:
 
 ## One map icon of `r` pixels, drawn over a dark edge so it reads on any ground.
 func _icon(kind: String, at: Vector2, r: float) -> void:
+	var key := [kind, r]
+	if not _icon_meshes.has(key):
+		_icon_meshes[key] = _icon_mesh(kind, r)
+	draw_mesh(_icon_meshes[key], null, Transform2D(0.0, at))
+
+
+func _icon_mesh(kind: String, r: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	match kind:
 		"weapon":
-			_shape(FacetStyle.diamond(at, r * 1.3), at, WEAPON_COLOR)
+			_shape(st, FacetStyle.diamond(Vector2.ZERO, r * 1.3), WEAPON_COLOR)
 		"ammo":
-			_shape(_square(at, r * 0.6), at, AMMO_COLOR)
+			_shape(st, _square(r * 0.6), AMMO_COLOR)
 		"health":
 			var t := r * 0.35
-			_shape(PackedVector2Array([
-				at + Vector2(-t, -r), at + Vector2(t, -r), at + Vector2(t, -t), at + Vector2(r, -t),
-				at + Vector2(r, t), at + Vector2(t, t), at + Vector2(t, r), at + Vector2(-t, r),
-				at + Vector2(-t, t), at + Vector2(-r, t), at + Vector2(-r, -t), at + Vector2(-t, -t)]),
-				at, HEALTH_COLOR)
+			_shape(st, PackedVector2Array([
+				Vector2(-t, -r), Vector2(t, -r), Vector2(t, -t), Vector2(r, -t), Vector2(r, t), Vector2(t, t),
+				Vector2(t, r), Vector2(-t, r), Vector2(-t, t), Vector2(-r, t), Vector2(-r, -t), Vector2(-t, -t)]),
+				HEALTH_COLOR)
 		"gem":
-			_shape(FacetStyle.diamond(at, r), at, GEM_COLOR)
+			_shape(st, FacetStyle.diamond(Vector2.ZERO, r), GEM_COLOR)
 		"powerup":
 			var pts := PackedVector2Array()
 			for i in 8:
 				var a := i * PI / 4.0
-				pts.append(at + Vector2(sin(a), -cos(a)) * (r * 1.5 if i % 2 == 0 else r * 0.6))
-			_shape(pts, at, POWERUP_COLOR)
+				pts.append(Vector2(sin(a), -cos(a)) * (r * 1.5 if i % 2 == 0 else r * 0.6))
+			_shape(st, pts, POWERUP_COLOR)
 		"portal":
-			draw_arc(at, r, 0.0, TAU, 20, ICON_OUTLINE, 5.0)
-			draw_arc(at, r, 0.0, TAU, 20, PORTAL_COLOR, 2.5)
-			draw_circle(at, r * 0.35, PORTAL_COLOR)
+			_ring(st, r - 2.5, r + 2.5, ICON_OUTLINE)
+			_ring(st, r - 1.25, r + 1.25, PORTAL_COLOR)
+			_ring(st, 0.0, r * 0.35, PORTAL_COLOR)
 		"camp":
-			_shape(PackedVector2Array([at + Vector2(0, -r * 1.2), at + Vector2(r, r * 0.8), at + Vector2(-r, r * 0.8)]),
-				at, CAMP_COLOR)
+			_shape(st, PackedVector2Array([Vector2(0, -r * 1.2), Vector2(r, r * 0.8), Vector2(-r, r * 0.8)]), CAMP_COLOR)
 		"explosive":
-			_shape(_square(at, r), at, EXPLOSIVE_COLOR)
+			_shape(st, _square(r), EXPLOSIVE_COLOR)
 		"enemy":
-			_shape(FacetStyle.diamond(at, r), at, ENEMY_COLOR)
+			_shape(st, FacetStyle.diamond(Vector2.ZERO, r), ENEMY_COLOR)
+	return st.commit()
 
 
-func _square(at: Vector2, r: float) -> PackedVector2Array:
-	return PackedVector2Array([at + Vector2(-r, -r), at + Vector2(r, -r), at + Vector2(r, r), at + Vector2(-r, r)])
+func _square(r: float) -> PackedVector2Array:
+	return PackedVector2Array([Vector2(-r, -r), Vector2(r, -r), Vector2(r, r), Vector2(-r, r)])
 
 
 ## `pts` filled in `color` over a larger dark copy of itself.
-func _shape(pts: PackedVector2Array, at: Vector2, color: Color) -> void:
+func _shape(st: SurfaceTool, pts: PackedVector2Array, color: Color) -> void:
 	var outline := PackedVector2Array()
 	for v in pts:
-		outline.append(at + (v - at) * 1.4 + (v - at).normalized() * 0.8)
-	draw_colored_polygon(outline, ICON_OUTLINE)
-	draw_colored_polygon(pts, color)
+		outline.append(v * 1.4 + v.normalized() * 0.8)
+	_fill(st, outline, ICON_OUTLINE)
+	_fill(st, pts, color)
+
+
+func _ring(st: SurfaceTool, inner: float, outer: float, color: Color) -> void:
+	for i in 20:
+		var a := Vector2.from_angle(i * TAU / 20.0)
+		var b := Vector2.from_angle((i + 1) * TAU / 20.0)
+		_fill(st, PackedVector2Array([a * inner, a * outer, b * outer]), color)
+		if inner > 0.0:
+			_fill(st, PackedVector2Array([a * inner, b * outer, b * inner]), color)
+
+
+func _fill(st: SurfaceTool, pts: PackedVector2Array, color: Color) -> void:
+	st.set_color(color)
+	for i in Geometry2D.triangulate_polygon(pts):
+		st.add_vertex(Vector3(pts[i].x, pts[i].y, 0.0))

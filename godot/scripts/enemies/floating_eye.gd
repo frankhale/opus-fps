@@ -97,7 +97,8 @@ func _physics_process(delta: float) -> void:
 	# Model sway, hit flash and attack glow.
 	_model.rotation.x = sin(_t * 1.3) * 0.08
 	_model.rotation.z = sin(_t * 0.9) * 0.06
-	_animate_tentacles(delta)
+	if _throttle.due(self, delta, 0.0, alerted):
+		_animate_tentacles(_throttle.delta)
 	_flash_amount = move_toward(_flash_amount, 0.0, delta * 6.0)
 	_set_glow(Color(1.0, 0.15, 0.1), maxf(_flash_amount, _charge))
 

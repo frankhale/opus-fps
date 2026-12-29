@@ -275,7 +275,8 @@ func _physics_process(delta: float) -> void:
 	_glow_mat.set_shader_parameter("emission_strength", _glow)
 	_flash_amount = move_toward(_flash_amount, 0.0, delta * 6.0)
 	_set_glow(CHARGE_COLOR, maxf(_flash_amount, _charge * 0.25))
-	_animate(delta, moved / model_scale)
+	if _throttle.due(self, delta, moved / model_scale, alerted):
+		_animate(_throttle.delta, _throttle.moved)
 
 
 ## Wandering toward its target; stops on arrival or when it gets stuck.

@@ -30,6 +30,8 @@ const ENEMY_VISUAL_LAYER := 4
 const RING_COLOR := Color(0.4, 0.02, 0.02)
 ## Height of the ring's decal box, centered on the ground under the enemy.
 const RING_DEPTH := 4.0
+## How far it moves before the ground's height under the ring is looked up again (m).
+const RING_STEP := 0.25
 ## Gap between the top of its model and its health bar (m).
 const BAR_GAP := 0.35
 
@@ -74,6 +76,10 @@ var _audio: AudioStreamPlayer3D
 var _sounds: Dictionary
 var _ring: Decal
 var _bar: EnemyHealthBar
+var _throttle := AnimationThrottle.new()
+## Where (x, z) the ground under the ring was last looked up; its height only changes as it moves.
+var _ring_at := Vector2.INF
+var _ring_y := 0.0
 
 static var _ring_texture: Texture2D
 ## Whether enemies notice the player at all (the console's `aggro`). Off, they don't
@@ -162,7 +168,11 @@ func _update_awareness(delta: float) -> void:
 	if _player == null:
 		# Looked up lazily: the level (and its enemies) is ready before the player is.
 		_player = get_tree().get_first_node_in_group("player")
-	_ring.global_position = Vector3(global_position.x, _ground_y(), global_position.z)
+	var here := Vector2(global_position.x, global_position.z)
+	if here.distance_squared_to(_ring_at) > RING_STEP * RING_STEP:
+		_ring_at = here
+		_ring_y = _ground_y()
+	_ring.global_position = Vector3(here.x, _ring_y, here.y)
 	_ring.visible = aggro_enabled
 	if _player == null or _player.get("dead") or not aggro_enabled:
 		if alerted:

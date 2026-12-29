@@ -20,6 +20,8 @@ var _skeleton: Skeleton3D
 ## back toward its rest shape, per second), "drag" (air drag, per second), "breeze" (how
 ## much wind stirs it) and "phase" (its own offset in the breeze).
 var _ropes: Array[Dictionary] = []
+## Not being simulated, while out of view.
+var _held := false
 
 
 func _init(skeleton: Skeleton3D, swing_limit: float, pull := Vector3.DOWN * 9.8) -> void:
@@ -67,10 +69,17 @@ func add_named(prefix: String, stiff: float, drag: float, breeze: float) -> int:
 ## Steps each rope: carries its top along with the model, lets the rest fall, drift and
 ## swing, keeps the joints their lengths apart, then aims the bones along it. `t` is the
 ## running time, for the breeze.
+## Out of the camera's view they just hang as they are, to save the work.
 func step(delta: float, t: float) -> void:
 	if _ropes.is_empty():
 		return
+	if AnimationThrottle.unseen(_skeleton):
+		_held = true
+		return
 	var sk := _skeleton.global_transform
+	if _held:
+		_held = false
+		_carry(sk)
 	var to_sk := sk.affine_inverse()
 	for rope in _ropes:
 		var rest: PackedVector3Array = rope.rest
@@ -101,6 +110,20 @@ func step(delta: float, t: float) -> void:
 		var bones: Array[int] = rope.bones
 		for j in bones.size():
 			_aim(bones[j], to_sk * points[j], to_sk * points[j + 1])
+
+
+## Brings the ropes along to where the model has moved while they were held, as they hung,
+## so catching up doesn't fling them.
+func _carry(sk: Transform3D) -> void:
+	for rope in _ropes:
+		var points: PackedVector3Array = rope.points
+		var prev: PackedVector3Array = rope.prev
+		var by := sk * (rope.rest as PackedVector3Array)[0] - points[0]
+		for i in points.size():
+			points[i] += by
+			prev[i] += by
+		rope.points = points
+		rope.prev = prev
 
 
 ## Poses a bone at `from` pointing (its +Y) at `to` (skeleton space), turned from its rest
