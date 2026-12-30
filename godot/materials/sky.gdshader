@@ -81,7 +81,8 @@ void sky() {
 
 		// Project onto a flat layer overhead: far-off clouds bunch up toward the horizon.
 		vec2 p = EYEDIR.xz / (EYEDIR.y + 0.1) * cloud_scale + wind * TIME * cloud_scale;
-		float d = density(p);
+		float here = density(p);
+		float d = here;
 		if (posterize > 0.0) {
 			d = floor(d * posterize + 0.5) / posterize;
 		}
@@ -90,7 +91,7 @@ void sky() {
 			// Thicker toward the sun = shaded; thinning toward it = lit.
 			vec2 to_sun = LIGHT0_ENABLED ? normalize(LIGHT0_DIRECTION.xz + vec2(1e-4)) : vec2(0.0);
 			float ahead = density(p + to_sun * 0.08);
-			float lit = clamp(1.0 - (ahead - density(p)) * 2.5 - d * 0.35, 0.0, 1.0);
+			float lit = clamp(1.0 - (ahead - here) * 2.5 - d * 0.35, 0.0, 1.0);
 			lit = posterize > 0.0 ? floor(lit * 3.0 + 0.5) / 3.0 : lit;
 			col = mix(col, mix(cloud_shade_color, cloud_color, lit), d);
 		}

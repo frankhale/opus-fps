@@ -71,6 +71,7 @@ var _home := Vector3.ZERO
 var _target := Vector3.ZERO
 var _wander_timer := 0.0
 var _t := 0.0
+var _throttle := AnimationThrottle.new()
 ## Its heading (a unit vector) and the speed it flies along it.
 var _dir := Vector3.FORWARD
 var _speed := 0.0
@@ -145,7 +146,8 @@ func _physics_process(delta: float) -> void:
 			_fly(delta)
 		WATCHING:
 			_watch(delta, player)
-	_animate(delta, player)
+	if _throttle.due(self, delta):
+		_animate(_throttle.delta, player)
 
 
 # ---------------------------------------------------------------------------

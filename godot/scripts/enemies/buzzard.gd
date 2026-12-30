@@ -42,6 +42,7 @@ const MAX_BANK := 0.5
 var _center := Vector3.ZERO
 var _angle := 0.0
 var _t := 0.0
+var _throttle := AnimationThrottle.new()
 var _seed := Vector3.ZERO
 var _yaw := 0.0
 var _bank := 0.0
@@ -104,7 +105,8 @@ func _physics_process(delta: float) -> void:
 		_bank = lerpf(_bank, clampf(turn * BANK, -MAX_BANK, MAX_BANK), minf(delta * 2.0, 1.0))
 		_pitch = lerpf(_pitch, atan2(v.y, flat.length()), minf(delta * 2.0, 1.0))
 	rotation = Vector3(_pitch, _yaw, _bank)
-	_animate(delta)
+	if _throttle.due(self, delta):
+		_animate(_throttle.delta)
 
 
 ## Moves it along its circle: the thermal makes the radius and height wander.

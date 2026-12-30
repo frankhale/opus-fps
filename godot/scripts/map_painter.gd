@@ -118,43 +118,50 @@ func _run() -> void:
 
 # --- Ground ---------------------------------------------------------------------------
 
-## Paints the tiles from their meshes: grass everywhere, then the dirt, sand, rock and
-## water faces on top, each filled where it lies.
+## Paints the tiles from their models: grass everywhere, then the dirt, sand, rock and
+## water faces on top, each filled where it lies. The hills only move the tiles' faces up and
+## down, so every kind of tile, each way it is turned, is painted once and stamped wherever
+## the layout uses it.
 func _paint_terrain(terrain: Terrain) -> void:
+	var stamps := {}
+	var n := 2 * terrain.half + 1
 	var e := terrain.extent()
-	var r := Rect2i(to_pixel(Vector2(-e, -e)).round(), Vector2i.ONE * roundi(e * 2.0 * PPM))
-	image.fill_rect(r, GRASS)
-	var water: Array = []
-	for chunk in terrain.get_children():
-		var mi := chunk as MeshInstance3D
-		if mi == null or mi.mesh == null:
-			continue
-		for s in mi.mesh.get_surface_count():
-			var mat := mi.mesh.surface_get_material(s)
-			var is_water := mat != null and mat.resource_name == "PS1_Water"
-			var arrays := mi.mesh.surface_get_arrays(s)
-			var v: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-			var uv: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+	for i in terrain.tiles.size():
+		var tile := terrain.tiles[i]
+		if not stamps.has(tile):
+			stamps[tile] = _paint_tile(terrain, tile)
+		@warning_ignore("integer_division")
+		var at := Vector2(i % n, i / n) * Terrain.TILE - Vector2(e, e)
+		var stamp: Image = stamps[tile]
+		image.blit_rect(stamp, Rect2i(Vector2i.ZERO, stamp.get_size()), Vector2i(to_pixel(at).round()))
+
+
+## One tile of the terrain's layout ("name:rotation_degrees") from above.
+func _paint_tile(terrain: Terrain, tile: String) -> Image:
+	var side := roundi(Terrain.TILE * PPM)
+	var stamp := Image.create(side, side, false, image.get_format())
+	stamp.fill(GRASS)
+	var turn := Basis(Vector3.UP, deg_to_rad(float(tile.get_slice(":", 1))))
+	var surfaces := terrain._tile_surfaces(tile.get_slice(":", 0))
+	for water_pass in [false, true]:  # water last, over the creek bed
+		for surf in surfaces:
+			if terrain._is_water(surf[0]) != water_pass:
+				continue
+			var v: PackedVector3Array = surf[1]
+			var uv: PackedVector2Array = surf[3]
 			for t in range(0, v.size() - 2, 3):
-				var color: Color
-				if is_water:
-					color = WATER
-				else:
+				var color := WATER
+				if not water_pass:
 					var u := (uv[t] + uv[t + 1] + uv[t + 2]) / 3.0
 					color = _swatch_color(floori(u.x * 8.0), floori(u.y * 4.0))
 					if color == GRASS:
 						continue
-				var tri: Array = []
+				var tri: Array[Vector2] = []
 				for k in 3:
-					var w := mi.global_transform * v[t + k]
-					tri.append(to_pixel(Vector2(w.x, w.z)))
-				if is_water:
-					water.append([tri, color])
-				else:
-					_fill_triangle(tri[0], tri[1], tri[2], color)
-	# Water last, over the creek bed.
-	for w in water:
-		_fill_triangle(w[0][0], w[0][1], w[0][2], w[1])
+					var w := turn * v[t + k]
+					tri.append(Vector2(w.x + Terrain.TILE / 2.0, w.z + Terrain.TILE / 2.0) * PPM)
+				_fill_triangle(stamp, tri[0], tri[1], tri[2], color)
+	return stamp
 
 
 ## What a palette swatch (column, row) is on the chart.
@@ -266,8 +273,8 @@ func _footprint(node: Node3D, color: Color) -> void:
 				Vector2(hi.x + grow, hi.y + grow), Vector2(lo.x - grow, hi.y + grow)]:
 			var w := node.global_transform * Vector3(c.x, 0.0, c.y)
 			corners.append(to_pixel(Vector2(w.x, w.z)))
-		_fill_triangle(corners[0], corners[1], corners[2], pass_color)
-		_fill_triangle(corners[0], corners[2], corners[3], pass_color)
+		_fill_triangle(image, corners[0], corners[1], corners[2], pass_color)
+		_fill_triangle(image, corners[0], corners[2], corners[3], pass_color)
 
 
 ## "NorthPond" -> "North Pond".
@@ -291,9 +298,9 @@ func _fill_circle(c: Vector2, r: float, color: Color) -> void:
 				image.set_pixel(x, y, color)
 
 
-## Fills the pixels whose centers lie in the triangle (corners in raster pixels).
-func _fill_triangle(a: Vector2, b: Vector2, c: Vector2, color: Color) -> void:
-	var n := image.get_width()
+## Fills the pixels of `on` whose centers lie in the triangle (corners in raster pixels).
+func _fill_triangle(on: Image, a: Vector2, b: Vector2, c: Vector2, color: Color) -> void:
+	var n := on.get_width()
 	var d := (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y)
 	if absf(d) < 0.00001:
 		return
@@ -308,4 +315,4 @@ func _fill_triangle(a: Vector2, b: Vector2, c: Vector2, color: Color) -> void:
 			var l1 := ((b.y - c.y) * (px - c.x) + (c.x - b.x) * (py - c.y)) / d
 			var l2 := ((c.y - a.y) * (px - c.x) + (a.x - c.x) * (py - c.y)) / d
 			if l1 >= 0.0 and l2 >= 0.0 and l1 + l2 <= 1.0:
-				image.set_pixel(x, y, color)
+				on.set_pixel(x, y, color)

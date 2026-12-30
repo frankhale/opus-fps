@@ -128,7 +128,8 @@ func _physics_process(delta: float) -> void:
 	velocity.y = 0.0 if is_on_floor() else velocity.y - _gravity * delta
 	move_and_slide()
 
-	_animate_legs(delta)
+	if _throttle.due(self, delta, 0.0, alerted):
+		_animate_legs(_throttle.delta)
 	_flash_amount = move_toward(_flash_amount, 0.0, delta * 6.0)
 	_set_glow(Color(0.85, 0.95, 1.0), maxf(_flash_amount, _charge * 0.3))
 

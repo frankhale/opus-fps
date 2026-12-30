@@ -84,6 +84,7 @@ var _greet_wait := 3.0
 var _stuck_timer := 0.0
 var _stuck_from := Vector3.ZERO
 var _t := 0.0
+var _throttle := AnimationThrottle.new()
 var _gravity: float = ProjectSettings.get_setting("physics/3d/default_gravity")
 
 var _model: Node3D
@@ -209,7 +210,8 @@ func _physics_process(delta: float) -> void:
 	var before := global_position
 	move_and_slide()
 	var moved := Vector2(global_position.x - before.x, global_position.z - before.z).length()
-	_animate(delta, moved, player if _state == GREET else null)
+	if _throttle.due(self, delta, moved):
+		_animate(_throttle.delta, _throttle.moved, player if _state == GREET else null)
 
 
 ## Trots (or, `dash`, runs) off somewhere nearby on dry land. Returns false if it couldn't

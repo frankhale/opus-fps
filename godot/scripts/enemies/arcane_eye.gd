@@ -50,6 +50,7 @@ var _home := Vector3.ZERO
 var _target := Vector3.ZERO
 var _wander_timer := 0.0
 var _t := 0.0
+var _throttle := AnimationThrottle.new()
 var _model: Node3D
 var _skeleton: Skeleton3D
 var _light: OmniLight3D
@@ -148,7 +149,8 @@ func _physics_process(delta: float) -> void:
 	_light.light_energy = 0.7 + 0.25 * sin(_t * 2.3)
 	if _ropes:
 		_ropes.step(delta, _t)
-	_animate_lids(delta)
+	if _throttle.due(self, delta):
+		_animate_lids(_throttle.delta)
 
 
 func _pick_target() -> void:

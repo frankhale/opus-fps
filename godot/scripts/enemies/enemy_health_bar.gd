@@ -39,6 +39,7 @@ func _ready() -> void:
 	custom_aabb = AABB(Vector3(-4, -1, -4), Vector3(8, 2, 8))
 	layers = Enemy.ENEMY_VISUAL_LAYER  # off the minimap, like the enemy
 	visible = false
+	set_process(false)  # until it's hit
 	_apply()
 
 
@@ -54,6 +55,7 @@ func set_health(health: float, max_health: float) -> void:
 	else:
 		_trail = target
 	_since_hit = 0.0
+	set_process(true)
 
 
 ## Full again and out of sight (the enemy died or came back).
@@ -65,6 +67,7 @@ func reset() -> void:
 	_since_hit = INF
 	_shown = 0.0
 	visible = false
+	set_process(false)
 
 
 func _process(delta: float) -> void:
@@ -74,6 +77,8 @@ func _process(delta: float) -> void:
 	visible = _shown > 0.0
 	if visible:
 		_apply()
+	else:
+		set_process(false)  # faded out: nothing to do until the next hit
 
 
 func _set_fill(v: float) -> void:
